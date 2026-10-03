@@ -1,6 +1,8 @@
 defmodule FountWeb.ProjectLive do
   use FountWeb, :live_view
 
+  alias Phoenix.LiveView.JS
+
   @max_upload 1_048_576
 
   @impl true
@@ -323,9 +325,15 @@ defmodule FountWeb.ProjectLive do
         </nav>
       </header>
 
-      <FountWeb.CoreComponents.alert :if={@error} kind="warning" title="Could not open screenplay">
-        {@error}
-      </FountWeb.CoreComponents.alert>
+      <div
+        :if={@error}
+        id="import-error"
+        phx-mounted={JS.remove_class("is-importing", to: "#open-screenplay-import")}
+      >
+        <FountWeb.CoreComponents.alert kind="warning" title="Could not open screenplay">
+          {@error}
+        </FountWeb.CoreComponents.alert>
+      </div>
 
       <section class="arrival-primary" aria-labelledby="arrival-title">
         <div class="arrival-copy">
@@ -404,7 +412,11 @@ defmodule FountWeb.ProjectLive do
         <p class="scope-note">
           Character identities are unverified until source assessment and review. An assessment rereads the raw source to check printed-text false positives and people missed by the parser.
         </p>
-        <form id="open-screenplay-import" phx-submit="open_import" class="compact-form">
+        <form
+          id="open-screenplay-import"
+          phx-submit={JS.add_class("is-importing") |> JS.push("open_import")}
+          class="compact-form"
+        >
           <label for="import-project-title">Project title <span class="muted">optional</span></label>
           <input
             id="import-project-title"

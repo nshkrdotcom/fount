@@ -48,7 +48,11 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
         {:ok, state,
          %{
            answers: %{
-             "category" => %{choice: "printed_document", confidence: 0.95}
+             "category" => %{
+               choice: "printed_document",
+               confidence: 0.95,
+               probabilities: %{"printed_document" => 0.95, "other" => 0.05}
+             }
            }
          }}
       end
@@ -317,7 +321,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
   end
 
   describe "Phase 4: Demolishing heuristics and model-driven PrintedText assembly" do
-    test "candidates have unique non-empty IDs and preserve exact spans" do
+    test "candidates have unique non-empty IDs and preserve exact spans with substring equality" do
       source = """
       INT. OFFICE - DAY
 
@@ -335,16 +339,31 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
       candidates = result.candidates
       assert length(candidates) == 3
 
+      cand_ids = Enum.map(candidates, & &1.id)
+      assert length(Enum.uniq(cand_ids)) == 3
+
       for cand <- candidates do
         assert is_binary(cand.id) and cand.id != ""
         assert is_map(cand.source_span)
         assert is_integer(cand.source_span.byte_start)
         assert is_integer(cand.source_span.byte_end)
+        assert cand.source_span.byte_end > cand.source_span.byte_start
+
+        # Substring equality verification
+        slice =
+          binary_part(
+            source,
+            cand.source_span.byte_start,
+            cand.source_span.byte_end - cand.source_span.byte_start
+          )
+
+        assert slice == cand.text
       end
     end
 
     test "module does not define hardcoded heuristic keyword attributes" do
       refute function_exported?(PrintedText, :printed_prefixes, 0)
+      refute function_exported?(PrintedText, :printed_contains, 0)
 
       beam_chunks =
         case :beam_lib.chunks(:code.which(PrintedText), [:attributes]) do
@@ -355,6 +374,81 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
       custom_attrs = Keyword.keys(beam_chunks)
       refute :printed_prefixes in custom_attrs
       refute :printed_contains in custom_attrs
+    end
+
+    test "handles Fountain forced action ! prefix with exact byte slice" do
+      source = "INT. LAB - NIGHT\n\n!INSERT: TOP SECRET CYLINDER\n"
+      {:ok, screenplay} = Fount.parse(source)
+      ctx = Context.new(source: source, opts: [screenplay: screenplay])
+
+      assert {:ok, result} = PrintedText.extract_non_characters(ctx, %{}, %{})
+      assert length(result.candidates) == 1
+
+      cand = hd(result.candidates)
+      assert cand.clean_text == "TOP SECRET CYLINDER"
+      assert cand.text == "INSERT: TOP SECRET CYLINDER"
+
+      # Byte slice in source matches the extracted text (without the '!')
+      slice =
+        binary_part(
+          source,
+          cand.source_span.byte_start,
+          cand.source_span.byte_end - cand.source_span.byte_start
+        )
+
+      assert slice == "INSERT: TOP SECRET CYLINDER"
+    end
+
+    test "masks inline notes [[...]] and discards empty centered elements" do
+      source =
+        "INT. VAULT - NIGHT\n\nINSERT: BLUEPRINTS [[revised 1999]]\n\n> [[private note]] <\n"
+
+      {:ok, screenplay} = Fount.parse(source)
+      ctx = Context.new(source: source, opts: [screenplay: screenplay])
+
+      assert {:ok, result} = PrintedText.extract_non_characters(ctx, %{}, %{})
+
+      # The centered element contains only [[private note]] so after masking it is empty and discarded!
+      assert length(result.candidates) == 1
+
+      cand = hd(result.candidates)
+      assert cand.clean_text == "BLUEPRINTS"
+      refute cand.clean_text =~ "revised"
+      refute cand.clean_text =~ "[["
+    end
+
+    test "normalizes INSERT - uniformly and deduplicates reviewed cues without duplicate entities" do
+      source = "INT. ROOM - DAY\n\nINSERT - POLICE REPORT\n"
+      {:ok, screenplay} = Fount.parse(source)
+      elem = Enum.find(screenplay.ir.elements, &(&1.type == :action))
+      ctx = Context.new(source: source, opts: [screenplay: screenplay])
+
+      # Candidate extracted from action line:
+      {:ok, %{candidates: [action_cand]}} = PrintedText.extract_non_characters(ctx, %{}, %{})
+      assert action_cand.clean_text == "POLICE REPORT"
+
+      # Reviewed cue pointing to the exact same element and range
+      cast_input = %{
+        printed_documents: [
+          %{
+            element_id: elem.id,
+            scene_ordinal: 1,
+            evidence: %{
+              element_id: elem.id,
+              quote: "INSERT - POLICE REPORT",
+              byte_start: action_cand.source_span.byte_start,
+              byte_end: action_cand.source_span.byte_end
+            }
+          }
+        ]
+      }
+
+      assert {:ok, result} =
+               PrintedText.extract_non_characters(ctx, %{assemble_cast: cast_input}, %{})
+
+      # Exact match prevents duplicate candidate insertion!
+      assert length(result.candidates) == 1
+      assert hd(result.candidates).clean_text == "POLICE REPORT"
     end
 
     test "assembles entities strictly based on System One decisions without corporate or keyword heuristics" do
@@ -384,12 +478,28 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
           source_span: %Fount.Source.Span{byte_start: 80, byte_end: 112}
         },
         %{
+          id: "cand_prop",
+          clean_text: "ANTIQUE BRONZE KEY",
+          text: "INSERT: ANTIQUE BRONZE KEY",
+          element_id: "el_4",
+          scene_ordinal: 1,
+          source_span: %Fount.Source.Span{byte_start: 115, byte_end: 142}
+        },
+        %{
+          id: "cand_review",
+          clean_text: "UNCERTAIN MARKER",
+          text: "INSERT: UNCERTAIN MARKER",
+          element_id: "el_5",
+          scene_ordinal: 1,
+          source_span: %Fount.Source.Span{byte_start: 150, byte_end: 175}
+        },
+        %{
           id: "cand_ambiguous",
           clean_text: "SHADOWY CORRIDOR",
           text: "INSERT - SHADOWY CORRIDOR",
-          element_id: "el_4",
+          element_id: "el_6",
           scene_ordinal: 1,
-          source_span: %Fount.Source.Span{byte_start: 120, byte_end: 145}
+          source_span: %Fount.Source.Span{byte_start: 180, byte_end: 205}
         }
       ]
 
@@ -397,7 +507,9 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
       # - cand_corp (which has "CORP" and "DEVELOPMENT") is classified as "action_description" -> MUST BE EXCLUDED!
       # - cand_police is classified as "organization" -> MUST BE ASSEMBLED AS ORGANIZATION!
       # - cand_screen is classified as "screen_text" -> MUST BE ASSEMBLED AS DOCUMENT_TEXT (screen)!
-      # - cand_ambiguous is classified as "ambiguous" -> MUST BE UNRESOLVED, NOT ASSEMBLED!
+      # - cand_prop is classified as "prop" -> MUST BE ASSEMBLED AS PROP!
+      # - cand_review has outcome :review -> MUST REMAIN UNRESOLVED!
+      # - cand_ambiguous has outcome :ambiguous -> MUST REMAIN UNRESOLVED!
       classify_data = %{
         decisions: %{
           "cand_corp" => %{
@@ -418,9 +530,21 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
               answer: %{choice: "screen_text", confidence: 0.92}
             }
           },
-          "cand_ambiguous" => %{
+          "cand_prop" => %{
             "category" => %{
               outcome: :act,
+              answer: %{choice: "prop", confidence: 0.94}
+            }
+          },
+          "cand_review" => %{
+            "category" => %{
+              outcome: :review,
+              answer: %{choice: "printed_document", confidence: 0.62}
+            }
+          },
+          "cand_ambiguous" => %{
+            "category" => %{
+              outcome: :ambiguous,
               answer: %{choice: "ambiguous", confidence: 0.50}
             }
           }
@@ -439,31 +563,58 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
       # ACME DEVELOPMENT CORP must NOT be assembled as organization (heuristics destroyed!)
       refute Enum.any?(result.organizations, &(&1.canonical_key =~ "ACME"))
       refute Enum.any?(result.documents, &(&1.canonical_key =~ "ACME"))
+      assert Enum.any?(result.excluded, fn ex -> ex.candidate.id == "cand_corp" end)
 
       # GOTHAM POLICE must be assembled as organization
       police = Enum.find(result.organizations, &(&1.canonical_key == "GOTHAM POLICE"))
       assert police != nil
       assert police.kind == "organization"
+      assert police.category == :organization
+      assert police.presentation == :collective_body
 
-      # INCOMING TRANSMISSION must be assembled as document_text
+      # INCOMING TRANSMISSION must be assembled as document_text with screen presentation
       screen = Enum.find(result.documents, &(&1.canonical_key == "INCOMING TRANSMISSION"))
       assert screen != nil
       assert screen.kind == "document_text"
+      assert screen.category == :screen_text
+      assert screen.presentation == :screen
 
-      # SHADOWY CORRIDOR must NOT be assembled as document
-      refute Enum.any?(result.documents, &(&1.canonical_key =~ "SHADOWY"))
-      refute Enum.any?(result.organizations, &(&1.canonical_key =~ "SHADOWY"))
+      # ANTIQUE BRONZE KEY must be assembled into props
+      key_prop = Enum.find(result.props, &(&1.canonical_key == "ANTIQUE BRONZE KEY"))
+      assert key_prop != nil
+      assert key_prop.kind == "prop"
+      assert key_prop.category == :prop
+      assert key_prop.presentation == :physical_prop
 
-      # Total entities should be exactly 2
-      assert result.total_entity_count == 2
+      # cand_review and cand_ambiguous must be unresolved
+      assert length(result.unresolved) == 2
+      unres_ids = Enum.map(result.unresolved, & &1.candidate.id)
+      assert "cand_review" in unres_ids
+      assert "cand_ambiguous" in unres_ids
+
+      # Total entities should be exactly 3 (police, screen, prop)
+      assert result.total_entity_count == 3
       assert result.organization_count == 1
       assert result.document_count == 1
+      assert result.prop_count == 1
     end
 
-    test "packs/2 and to_pack/2 implement PackHandler with Questions.PrintedText" do
+    test "packs/2 declares authorized candidates list and incorporates scene context" do
       candidates = [
-        %{id: "p1", text: "TITLE: ONE", clean_text: "ONE"},
-        %{id: "p2", text: "INSERT: TWO", clean_text: "TWO"}
+        %{
+          id: "p1",
+          text: "TITLE: ONE",
+          clean_text: "ONE",
+          scene_ordinal: 1,
+          scene_context: "INT. OFFICE - DAY"
+        },
+        %{
+          id: "p2",
+          text: "INSERT: TWO",
+          clean_text: "TWO",
+          scene_ordinal: 2,
+          scene_context: "EXT. STREET - NIGHT"
+        }
       ]
 
       ctx = Context.new(source: "")
@@ -472,7 +623,16 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
       packs = PrintedText.packs(ctx, inputs)
       assert length(packs) == 2
 
-      {state, questions} = PrintedText.to_pack(hd(packs), ctx)
+      # Finding 5: packs MUST declare candidates: [cand] for foreign ID protection!
+      first_pack = hd(packs)
+      assert is_list(first_pack.candidates)
+      assert length(first_pack.candidates) == 1
+      assert hd(first_pack.candidates).id == "p1"
+
+      # Finding 9: state includes scene_context
+      assert first_pack.state.scene_context == "INT. OFFICE - DAY"
+
+      {state, questions} = PrintedText.to_pack(first_pack, ctx)
       assert is_map(state)
       assert is_list(questions)
       assert hd(questions) |> elem(0) == "category"

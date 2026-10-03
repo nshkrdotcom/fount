@@ -94,7 +94,11 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
             {:ok, state,
              %{
                answers: %{
-                 "category" => %{choice: "printed_document", confidence: 0.95}
+                 "category" => %{
+                   choice: "printed_document",
+                   confidence: 0.95,
+                   probabilities: %{"printed_document" => 0.95, "other" => 0.05}
+                 }
                }
              }}
           else
@@ -234,7 +238,11 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
             {:ok, state,
              %{
                answers: %{
-                 "category" => %{choice: "printed_document", confidence: 0.95}
+                 "category" => %{
+                   choice: "printed_document",
+                   confidence: 0.95,
+                   probabilities: %{"printed_document" => 0.95, "other" => 0.05}
+                 }
                }
              }}
           else
@@ -610,6 +618,95 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
 
       assert hd(surviving_occs)["entity_id"] == "loc:canonical"
       assert hd(surviving_headings)["place_entity_id"] == "loc:canonical"
+    end
+
+    test "assembles props into master entities and reflects unresolved printed entities in coverage" do
+      source = "INT. OFFICE - DAY\n\nALICE\nHello.\n"
+      {:ok, screenplay} = Fount.parse(source)
+      ctx = Context.new(source: source, opts: [screenplay: screenplay])
+
+      cast_data = %{
+        characters: [
+          %{
+            entity_id: "entity:char:alice",
+            display_name: "ALICE",
+            occurrence_count: 1,
+            evidence: nil
+          }
+        ],
+        occurrences: [
+          %{entity_id: "entity:char:alice", element_id: "el_1", role: :speaker}
+        ],
+        coverage: %{complete: true, unassessed_cues: []}
+      }
+
+      locations_data = %{
+        locations: [
+          %{
+            entity_id: "loc:office",
+            name: "OFFICE",
+            occurrence_count: 1,
+            scene_count: 1,
+            sample_evidence: nil
+          }
+        ],
+        occurrences: [],
+        headings: [],
+        coverage: %{complete: true, unparsed_headings: []}
+      }
+
+      identity_data = %{
+        temporal_version_links: [],
+        family_relative_links: [],
+        coverage: %{complete: true, unresolved_pairs: []}
+      }
+
+      prop_entity = %{
+        entity_id: "entity:prop:key",
+        kind: "prop",
+        name: "GOLDEN KEY",
+        occurrence_count: 1,
+        occurrence_ids: ["entity:prop:key:occ:1"]
+      }
+
+      unres_cand = %{
+        candidate: %{id: "cand_mystery", clean_text: "MYSTERY OBJECT"},
+        reason: {:gated_outcome, :review, %{choice: "printed_document"}}
+      }
+
+      non_char_data = %{
+        entities: [prop_entity],
+        props: [prop_entity],
+        documents: [],
+        organizations: [],
+        heading_inserts: [],
+        occurrences: [],
+        prop_count: 1,
+        unresolved: [unres_cand],
+        unresolved_count: 1
+      }
+
+      inputs = %{
+        extract_headings: %{raw_headings: [%{element_id: "h_1", text: "INT. OFFICE - DAY"}]},
+        assemble_cast: cast_data,
+        assemble_locations: locations_data,
+        assemble_identities: identity_data,
+        assemble_entities: non_char_data
+      }
+
+      assert {:ok, result} = ScreenplayImport.assemble_master_import(ctx, inputs, %{})
+
+      # Finding 2: Prop entities must be included in entities and summary!
+      assert result.summary.prop_count == 1
+      assert Enum.any?(result.entities, &(&1.entity_id == "entity:prop:key"))
+
+      # Finding 7: Coverage must not be complete when unresolved entities exist!
+      refute result.coverage.complete
+      assert length(result.coverage.unassessed.entities) == 1
+
+      # Canonical unresolved items must contain the unresolved entity
+      unres_items = ScreenplayImport.build_canonical_unresolved(result.coverage)
+      assert Enum.any?(unres_items, &(&1["reason_code"] == "unresolved_printed_entity"))
     end
   end
 end

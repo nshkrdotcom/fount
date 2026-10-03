@@ -206,10 +206,13 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
         )
 
     organizations = Map.get(non_char_data, :organizations, [])
+    props = Map.get(non_char_data, :props, [])
     temporal_links = Map.get(identity_data, :temporal_version_links, [])
     family_links = Map.get(identity_data, :family_relative_links, [])
 
-    all_entities = build_all_entities(canonical_characters, locations, documents, organizations)
+    all_entities =
+      build_all_entities(canonical_characters, locations, documents, organizations, props)
+
     all_occurrences = remapped_speaker_occurrences ++ heading_occurrences ++ non_char_occurrences
 
     # Master summary
@@ -220,6 +223,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
       scene_heading_count: length(raw_headings),
       document_count: length(documents),
       organization_count: length(organizations),
+      prop_count: length(props),
       temporal_version_count: length(temporal_links),
       family_relationship_count: length(family_links),
       total_entities: length(all_entities),
@@ -280,7 +284,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     end)
   end
 
-  defp build_all_entities(canonical_characters, locations, documents, organizations) do
+  defp build_all_entities(canonical_characters, locations, documents, organizations, props) do
     character_entities =
       Enum.map(canonical_characters, fn char ->
         %{
@@ -289,9 +293,9 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
           display_name: char.display_name,
           canonical_key: String.upcase(char.display_name),
           occurrence_count: char.occurrence_count,
-          occurrence_ids: char.occurrence_ids,
-          aliases: char.aliases,
-          evidence: char.evidence
+          occurrence_ids: Map.get(char, :occurrence_ids, []),
+          aliases: Map.get(char, :aliases, []),
+          evidence: Map.get(char, :evidence)
         }
       end)
 
@@ -301,23 +305,27 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
           entity_id: loc.entity_id,
           kind: :location,
           display_name: loc.name,
-          canonical_key: loc.canonical_key,
-          occurrence_count: loc.scene_count,
-          occurrence_ids: Enum.map(loc.heading_element_ids, &"#{loc.entity_id}:occ:#{&1}"),
-          settings: loc.settings,
-          sub_locations: loc.sub_locations,
-          times_of_day: loc.times_of_day
+          canonical_key: Map.get(loc, :canonical_key) || String.upcase(loc.name),
+          occurrence_count: Map.get(loc, :scene_count) || Map.get(loc, :occurrence_count, 1),
+          occurrence_ids:
+            Enum.map(Map.get(loc, :heading_element_ids, []), &"#{loc.entity_id}:occ:#{&1}"),
+          settings: Map.get(loc, :settings, []),
+          sub_locations: Map.get(loc, :sub_locations, []),
+          times_of_day: Map.get(loc, :times_of_day, [])
         }
       end)
 
-    character_entities ++ location_entities ++ documents ++ organizations
+    character_entities ++ location_entities ++ documents ++ organizations ++ props
   end
 
   defp build_domain_coverage(cast_data, locations_data, identity_data, non_char_data) do
     cast_complete = get_in(cast_data, [:coverage, :complete]) == true
     locations_complete = get_in(locations_data, [:coverage, :complete]) == true
     identity_complete = get_in(identity_data, [:coverage, :complete]) == true
-    entities_complete = map_size(non_char_data) > 0
+
+    entities_complete =
+      map_size(non_char_data) > 0 and
+        Map.get(non_char_data, :unresolved_count, 0) == 0
 
     %{
       complete: cast_complete and locations_complete and identity_complete and entities_complete,
@@ -330,7 +338,8 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
       unassessed: %{
         cast: get_in(cast_data, [:coverage, :unassessed_cues]) || [],
         headings: get_in(locations_data, [:coverage, :unparsed_headings]) || [],
-        identity: get_in(identity_data, [:coverage, :unresolved_pairs]) || []
+        identity: get_in(identity_data, [:coverage, :unresolved_pairs]) || [],
+        entities: get_in(non_char_data, [:unresolved]) || []
       }
     }
   end
@@ -878,7 +887,8 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     }
   end
 
-  defp build_canonical_unresolved(raw_coverage) do
+  @doc "Transforms raw unassessed coverage items into canonical unresolved issue maps."
+  def build_canonical_unresolved(raw_coverage) do
     unassessed = Map.get(raw_coverage, :unassessed, %{})
 
     cast_items =
@@ -891,7 +901,31 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
       |> Map.get(:identity, [])
       |> Enum.map(&format_unresolved_pair/1)
 
-    cast_items ++ identity_items
+    entities_items =
+      unassessed
+      |> Map.get(:entities, [])
+      |> Enum.map(&format_unresolved_entity/1)
+
+    cast_items ++ identity_items ++ entities_items
+  end
+
+  defp format_unresolved_entity(%{candidate: cand, reason: reason}) do
+    %{
+      "span_ids" => ["source"],
+      "entity_ids" => [],
+      "reason_code" => "unresolved_printed_entity",
+      "explanation" =>
+        "Printed entity candidate '#{Map.get(cand, :clean_text, "")}' unresolved: #{inspect(reason)}"
+    }
+  end
+
+  defp format_unresolved_entity(other) do
+    %{
+      "span_ids" => ["source"],
+      "entity_ids" => [],
+      "reason_code" => "unresolved_printed_entity",
+      "explanation" => "Printed entity candidate unresolved: #{inspect(other)}"
+    }
   end
 
   defp format_unassessed_cue(cue_id) do
@@ -956,12 +990,24 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
 
   defp build_canonical_usage_trace(ctx), do: Keyword.get(ctx.opts, :usage_trace, [])
 
+  defp ensure_string_keys(%_{} = struct) do
+    struct
+    |> Map.from_struct()
+    |> ensure_string_keys()
+  end
+
   defp ensure_string_keys(map) when is_map(map) do
     Map.new(map, fn {k, v} -> {to_string(k), ensure_string_keys(v)} end)
   end
 
   defp ensure_string_keys(list) when is_list(list) do
     Enum.map(list, &ensure_string_keys/1)
+  end
+
+  defp ensure_string_keys(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> ensure_string_keys()
   end
 
   defp ensure_string_keys(val), do: val

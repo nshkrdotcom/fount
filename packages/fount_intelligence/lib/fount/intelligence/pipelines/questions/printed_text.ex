@@ -45,9 +45,14 @@ defmodule Fount.Intelligence.Pipelines.Questions.PrintedText do
   @doc "Builds category question for a candidate."
   def category_question(candidate) do
     text = candidate_text(candidate)
+    scene_ctx = Map.get(candidate, :scene_context) || Map.get(candidate, "scene_context")
 
     prompt =
-      "Classify candidate '#{text}' in its immediate scene context. Distinguish physical documents, screen displays, physical props, and organizations from ordinary action description."
+      if is_binary(scene_ctx) and scene_ctx != "" do
+        "Classify candidate '#{text}' in its immediate scene context (#{scene_ctx}). Distinguish physical documents, screen displays, physical props, and organizations from ordinary action description."
+      else
+        "Classify candidate '#{text}' in its immediate scene context. Distinguish physical documents, screen displays, physical props, and organizations from ordinary action description."
+      end
 
     Question.choice(prompt, [
       {"printed_document",

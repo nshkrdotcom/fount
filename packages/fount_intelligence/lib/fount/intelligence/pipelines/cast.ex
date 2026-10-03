@@ -381,7 +381,8 @@ defmodule Fount.Intelligence.Pipelines.Cast do
         resolved_by_id
       )
 
-    printed_documents = build_printed_documents(grouped.printed_text)
+    printed_documents = build_printed_documents(grouped.printed_text ++ grouped.non_person)
+    non_person_cues = build_printed_documents(grouped.non_person)
 
     coverage_complete =
       check_coverage_complete(grouped.unresolved, unresolvable_ids, occurrences, classify)
@@ -393,6 +394,8 @@ defmodule Fount.Intelligence.Pipelines.Cast do
       occurrence_count: length(occurrences),
       printed_documents: printed_documents,
       printed_count: length(printed_documents),
+      non_person_cues: non_person_cues,
+      non_person_count: length(non_person_cues),
       direction_cues: grouped.direction,
       unresolved: grouped.unresolved,
       unresolved_count: length(grouped.unresolved),
@@ -412,7 +415,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
   end
 
   defp partition_candidates(candidates, decisions_map, resolved_by_id) do
-    init = %{speaker: [], printed_text: [], direction: [], unresolved: []}
+    init = %{speaker: [], printed_text: [], non_person: [], direction: [], unresolved: []}
 
     candidates
     |> Enum.reduce(init, fn candidate, acc ->
@@ -422,6 +425,9 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
         :printed_text ->
           %{acc | printed_text: [candidate | acc.printed_text]}
+
+        :non_person ->
+          %{acc | non_person: [candidate | acc.non_person]}
 
         :direction ->
           %{acc | direction: [candidate | acc.direction]}
@@ -759,7 +765,11 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     do: :printed_text
 
   defp disposition_from_override(%{"role" => role})
-       when role in ["direction", :direction, "non_person", :non_person],
+       when role in ["non_person", :non_person],
+       do: :non_person
+
+  defp disposition_from_override(%{"role" => role})
+       when role in ["direction", :direction],
        do: :direction
 
   defp disposition_from_override(%{"role" => role})
@@ -777,7 +787,11 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     do: :printed_text
 
   defp disposition_from_override(%{role: role})
-       when role in [:direction, "direction", :non_person, "non_person"],
+       when role in [:non_person, "non_person"],
+       do: :non_person
+
+  defp disposition_from_override(%{role: role})
+       when role in [:direction, "direction"],
        do: :direction
 
   defp disposition_from_override(%{role: role}) when role in [:speech, "speech"],
@@ -793,7 +807,11 @@ defmodule Fount.Intelligence.Pipelines.Cast do
        do: :printed_text
 
   defp disposition_from_decision(%{outcome: :act, answer: %{choice: c}}, _candidate)
-       when c in [:direction, "direction", :non_person, "non_person"],
+       when c in [:non_person, "non_person"],
+       do: :non_person
+
+  defp disposition_from_decision(%{outcome: :act, answer: %{choice: c}}, _candidate)
+       when c in [:direction, "direction"],
        do: :direction
 
   defp disposition_from_decision(%{outcome: :act, answer: %{choice: c}}, %{kind: :prose})

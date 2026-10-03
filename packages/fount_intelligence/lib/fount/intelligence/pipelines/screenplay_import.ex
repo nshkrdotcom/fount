@@ -338,10 +338,19 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
       unassessed: %{
         cast: get_in(cast_data, [:coverage, :unassessed_cues]) || [],
         headings: get_in(locations_data, [:coverage, :unparsed_headings]) || [],
-        identity: get_in(identity_data, [:coverage, :unresolved_pairs]) || [],
+        identity: unassessed_identity(identity_data),
         entities: get_in(non_char_data, [:unresolved]) || []
       }
     }
+  end
+
+  defp unassessed_identity(identity_data) do
+    (get_in(identity_data, [:coverage, :unresolved_pairs]) || []) ++
+      (get_in(identity_data, [:coverage, :unassessed_pairs]) || []) ++
+      Enum.map(
+        Map.get(identity_data, :conflicts, []),
+        &%{reason: :identity_conflict, member_ids: &1.member_ids}
+      )
   end
 
   # ============================================================================
@@ -934,6 +943,15 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
       "entity_ids" => [],
       "reason_code" => "ambiguous_role",
       "explanation" => "Character cue #{cue_id} role was unresolved"
+    }
+  end
+
+  defp format_unresolved_pair(%{reason: :identity_conflict, member_ids: ids}) do
+    %{
+      "span_ids" => ["source"],
+      "entity_ids" => ids,
+      "reason_code" => "identity_conflict",
+      "explanation" => "Accepted identity edges contradict a distinct-person decision."
     }
   end
 

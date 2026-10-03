@@ -17,7 +17,7 @@ defmodule Fount.Intelligence.Pipelines.Questions.Identity do
     [
       {"same_person",
        Question.noul(
-         "Do these two character designations refer to the exact same dramatic person/individual?"
+         "Do these two character designations refer to the exact same dramatic person/individual? Equal labels do not prove identity; shared scene context does not prove distinctness. Decide from the supplied occurrence evidence."
        )},
       {"relationship",
        Question.choice(
@@ -28,9 +28,9 @@ defmodule Fount.Intelligence.Pipelines.Questions.Identity do
            {"distinct_people",
             "Completely separate, distinct characters or different members of a generic group."},
            {"temporal_version",
-            "The same character portrayed at a different age or point in time (e.g. Young Evan vs Evan)."},
+            "The same character portrayed at a different age or point in time (a younger and an older portrayal)."},
            {"family_relative",
-            "Relatives or family members sharing a surname or household (e.g. Evan Ward vs Dr. Ward)."},
+            "Relatives or family members sharing a surname or household (shared surnames alone do not establish kinship)."},
            {"ambiguous", "Context is insufficient or contradictory to determine relationship."}
          ]
        )}
@@ -53,7 +53,7 @@ defmodule Fount.Intelligence.Pipelines.Questions.Identity do
     id_b = pair_char_id(pair, :char_b)
 
     prompt =
-      "Do provisional entity [#{id_a}] '#{name_a}' and provisional entity [#{id_b}] '#{name_b}' refer to the exact same dramatic person/individual?"
+      "Do provisional entity [#{id_a}] '#{name_a}' and provisional entity [#{id_b}] '#{name_b}' refer to the exact same dramatic person/individual? Equal labels do not prove identity; shared scene context does not prove distinctness. Decide from the supplied occurrence evidence."
 
     Question.noul(prompt)
   end
@@ -74,9 +74,9 @@ defmodule Fount.Intelligence.Pipelines.Questions.Identity do
       {"distinct_people",
        "Completely separate, distinct characters or different members of a generic group."},
       {"temporal_version",
-       "The same character portrayed at a different age or point in time (e.g. Young Evan vs Evan)."},
+       "The same character portrayed at a different age or point in time (a younger and an older portrayal)."},
       {"family_relative",
-       "Relatives or family members sharing a surname or household (e.g. Evan Ward vs Dr. Ward)."},
+       "Relatives or family members sharing a surname or household (shared surnames alone do not establish kinship)."},
       {"ambiguous", "Context is insufficient or contradictory to determine relationship."}
     ])
   end

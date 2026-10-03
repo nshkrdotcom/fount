@@ -248,6 +248,7 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
     |> Enum.flat_map(&build_single_evidence_ref(&1, screenplay_id, revision_id))
   end
 
+  defp extract_pack_candidates(%{evidence_candidates: c}) when is_list(c), do: c
   defp extract_pack_candidates(%{candidates: c}) when is_list(c), do: c
   defp extract_pack_candidates(%{state: %{candidates: c}}) when is_list(c), do: c
   defp extract_pack_candidates(_), do: []

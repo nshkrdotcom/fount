@@ -4,7 +4,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
   Extracts syntax cues losslessly from the screenplay AST, groups them into bounded
   scene packs, classifies them via System One frontline batching, targets ambiguous
-  cues with Inference, and deterministically assembles canonical characters and speaker occurrences.
+  cues with Inference, and assembles provisional characters and exact speaker occurrences.
   """
 
   @behaviour Fount.Intelligence.Pipeline.StageHandler
@@ -18,7 +18,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
   def definition(opts \\ []) do
     Definition.new!(
       id: :cast_pipeline,
-      version: 1,
+      version: 2,
       name: "Screenplay Cast & Cue Classification Pipeline",
       stages: [
         Stage.new!(
@@ -359,8 +359,20 @@ defmodule Fount.Intelligence.Pipelines.Cast do
   # Stage 5: Deterministic Cast Assembly
   # ============================================================================
 
-  @doc "Assembles accepted and resolved candidates into canonical character entities and occurrences."
-  def assemble_cast(_context, inputs, _config) do
+  @doc "Assembles accepted candidates into occurrence-specific provisional entities."
+  def assemble_cast(context, inputs, config) do
+    candidates = get_in(inputs, [:extract_candidates, :candidates]) || []
+    ids = Enum.map(candidates, &Map.get(&1, :id))
+
+    if Enum.all?(ids, &(is_binary(&1) and &1 != "")) and
+         length(ids) == MapSet.size(MapSet.new(ids)) do
+      assemble_valid_cast(context, inputs, config)
+    else
+      {:error, :invalid_candidate_ids}
+    end
+  end
+
+  defp assemble_valid_cast(_context, inputs, _config) do
     all_candidates = get_in(inputs, [:extract_candidates, :candidates]) || []
     classify = inputs[:classify_candidates] || %{}
     resolve = inputs[:resolve_candidates] || %{}
@@ -371,7 +383,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
     grouped = partition_candidates(all_candidates, decisions_map, resolved_by_id)
 
-    canonical_characters = build_canonical_characters(grouped.speaker)
+    canonical_characters = build_provisional_characters(grouped.speaker)
 
     occurrences =
       build_speaker_occurrences(
@@ -491,11 +503,10 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
   defp character_group(candidate) do
     name = Map.get(candidate, :text) || Map.get(candidate, "text")
-    generic? = name in ~w(GUARD COP NURSE MAN WOMAN CLERK TECHNICIAN ORDERLY WAITER DRIVER WORKER)
-    {name, if(generic?, do: name <> ":" <> candidate.id, else: name)}
+    {name, Map.fetch!(candidate, :id)}
   end
 
-  defp build_canonical_characters(character_cues) do
+  defp build_provisional_characters(character_cues) do
     character_cues
     |> Enum.group_by(&character_group/1)
     |> Enum.map(fn {{name, identity_key}, occurrences} ->
@@ -519,7 +530,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
           Map.take(first_occ, [:dialogue, :adjacent_action, :scene_heading, :scene_ordinal])
       }
     end)
-    |> Enum.sort_by(& &1.occurrence_count, :desc)
+    |> Enum.sort_by(&{get_in(&1, [:evidence, :byte_start]) || 0, &1.entity_id})
   end
 
   defp build_speaker_occurrences(
@@ -561,7 +572,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     %{
       occurrence_id: "#{entity_id}:occ:#{c_id}",
       entity_id: entity_id,
-      element_id: c_id,
+      element_id: get_in(c, [:evidence, :element_id]) || c_id,
       character_name: Map.get(c, :text) || Map.get(c, "text") || "",
       role: occurrence_role(c, cand_decisions, override),
       presence: presence,

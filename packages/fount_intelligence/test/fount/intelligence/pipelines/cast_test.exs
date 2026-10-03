@@ -501,4 +501,95 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
                g2.evidence.byte_end <= g1.evidence.byte_start
     end
   end
+
+  describe "Phase 5: Demolition of static role lists in cast" do
+    test "cast.ex contains zero hardcoded generic role word lists" do
+      cast_source = File.read!("lib/fount/intelligence/pipelines/cast.ex")
+      refute cast_source =~ "GUARD COP NURSE"
+      refute cast_source =~ "~w(GUARD"
+    end
+
+    test "treats generic roles uniformly without vocabulary whitelists" do
+      cand_guard_1 = %{
+        id: "g1",
+        text: "GUARD",
+        extension: nil,
+        scene_ordinal: 1,
+        scene_id: "s1",
+        evidence: %{},
+        dual: nil
+      }
+
+      cand_guard_2 = %{
+        id: "g2",
+        text: "GUARD",
+        extension: nil,
+        scene_ordinal: 2,
+        scene_id: "s2",
+        evidence: %{},
+        dual: nil
+      }
+
+      cand_doc_1 = %{
+        id: "d1",
+        text: "DOCTOR",
+        extension: nil,
+        scene_ordinal: 1,
+        scene_id: "s1",
+        evidence: %{},
+        dual: nil
+      }
+
+      cand_doc_2 = %{
+        id: "d2",
+        text: "DOCTOR",
+        extension: nil,
+        scene_ordinal: 2,
+        scene_id: "s2",
+        evidence: %{},
+        dual: nil
+      }
+
+      decisions_map = %{
+        "g1" => %{
+          "role" => %{outcome: :act, answer: %{choice: "speech"}},
+          "physical" => %{outcome: :confident_yes, answer: %{choice: true, noul: 0.95}},
+          "delivery" => %{outcome: :act, answer: %{choice: "direct"}}
+        },
+        "g2" => %{
+          "role" => %{outcome: :act, answer: %{choice: "speech"}},
+          "physical" => %{outcome: :confident_yes, answer: %{choice: true, noul: 0.95}},
+          "delivery" => %{outcome: :act, answer: %{choice: "direct"}}
+        },
+        "d1" => %{
+          "role" => %{outcome: :act, answer: %{choice: "speech"}},
+          "physical" => %{outcome: :confident_yes, answer: %{choice: true, noul: 0.95}},
+          "delivery" => %{outcome: :act, answer: %{choice: "direct"}}
+        },
+        "d2" => %{
+          "role" => %{outcome: :act, answer: %{choice: "speech"}},
+          "physical" => %{outcome: :confident_yes, answer: %{choice: true, noul: 0.95}},
+          "delivery" => %{outcome: :act, answer: %{choice: "direct"}}
+        }
+      }
+
+      inputs = %{
+        extract_candidates: %{candidates: [cand_guard_1, cand_guard_2, cand_doc_1, cand_doc_2]},
+        classify_candidates: %{decisions: decisions_map},
+        resolve_candidates: %{resolved: [], unresolvable: []}
+      }
+
+      assert {:ok, result} = Cast.assemble_cast(%{}, inputs, %{})
+
+      guard_chars = Enum.filter(result.characters, &(&1.display_name == "GUARD"))
+      doctor_chars = Enum.filter(result.characters, &(&1.display_name == "DOCTOR"))
+
+      # GUARD must not be treated differently than DOCTOR
+      assert length(guard_chars) == 2
+      assert length(doctor_chars) == 2
+      assert length(Enum.uniq_by(result.characters, & &1.entity_id)) == 4
+      assert Enum.all?(result.characters, &(&1.occurrence_count == 1))
+      assert hd(guard_chars).occurrence_count == hd(doctor_chars).occurrence_count
+    end
+  end
 end

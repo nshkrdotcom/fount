@@ -1,7 +1,7 @@
 defmodule Fount.Intelligence.Pipelines.IdentityTest do
   use ExUnit.Case, async: true
 
-  alias Fount.Intelligence.Pipeline.{Artifact, Context, Runner}
+  alias Fount.Intelligence.Pipeline.{Artifact, Context, ResourceLimits, Runner}
   alias Fount.Intelligence.Pipelines.{Cast, Identity}
 
   describe "definition/1" do
@@ -34,8 +34,8 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       }
 
       occurrences = [
-        %{character_name: "JOHN DOE", scene_ordinal: 1},
-        %{character_name: "DOE", scene_ordinal: 1}
+        %{entity_id: char_a.entity_id, character_name: "JOHN DOE", scene_ordinal: 1},
+        %{entity_id: char_b.entity_id, character_name: "DOE", scene_ordinal: 1}
       ]
 
       cast_data = %{characters: [char_a, char_b], occurrences: occurrences}
@@ -82,7 +82,7 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       assert {:ok, final_ctx} = Runner.run(defn, ctx)
       result = final_ctx.artifacts[:assemble_identities].data
 
-      assert result.verified_pair_count == 0
+      assert result.verified_pair_count == 1
       assert result.total_canonical_characters == 2
     end
 
@@ -166,7 +166,271 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       [link] = result.temporal_version_links
       assert link.base_name == "LOGAN"
       assert link.version_name == "OLD LOGAN"
+      assert link.base_entity_id == "e_logan"
+      assert link.version_entity_id == "e_old"
     end
+  end
+
+  describe "Phase 5: Demolition of static role lists and heuristic bypasses in identity" do
+    test "identity.ex contains zero hardcoded generic role word lists and no generic_repeat_pairs" do
+      identity_source = File.read!("lib/fount/intelligence/pipelines/identity.ex")
+      refute identity_source =~ "GUARD COP NURSE"
+      refute identity_source =~ "~w(GUARD"
+      refute identity_source =~ "generic_repeat_pairs"
+    end
+
+    test "numbered roles are proposed to model and verified as distinct (no regex ignore)" do
+      char1 = %{
+        entity_id: "e1",
+        display_name: "GUARD #1",
+        occurrence_count: 2,
+        occurrence_ids: [],
+        evidence: %{}
+      }
+
+      char2 = %{
+        entity_id: "e2",
+        display_name: "GUARD #2",
+        occurrence_count: 2,
+        occurrence_ids: [],
+        evidence: %{}
+      }
+
+      cast_data = %{characters: [char1, char2], occurrences: []}
+      defn = Identity.definition()
+
+      ctx =
+        Context.new(services: test_services())
+        |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
+
+      assert {:ok, final_ctx} = Runner.run(defn, ctx)
+      result = final_ctx.artifacts[:assemble_identities].data
+
+      # Verified by model, not ignored by regex heuristic
+      assert result.verified_pair_count == 1
+      assert result.total_canonical_characters == 2
+    end
+
+    test "same-name characters across scenes are proposed for model verification" do
+      char1 = %{
+        entity_id: "p1",
+        display_name: "DOCTOR",
+        occurrence_count: 1,
+        occurrence_ids: ["occ_1"],
+        evidence: %{}
+      }
+
+      char2 = %{
+        entity_id: "p2",
+        display_name: "DOCTOR",
+        occurrence_count: 1,
+        occurrence_ids: ["occ_2"],
+        evidence: %{}
+      }
+
+      cast_data = %{characters: [char1, char2], occurrences: []}
+      defn = Identity.definition()
+
+      ctx =
+        Context.new(services: test_services())
+        |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
+
+      assert {:ok, final_ctx} = Runner.run(defn, ctx)
+      result = final_ctx.artifacts[:assemble_identities].data
+
+      # Proposed and verified, not discarded by u1 == u2 -> :ignore
+      assert result.verified_pair_count == 1
+    end
+
+    test "triangle contradiction produces unresolved conflict and incomplete coverage" do
+      char_a = %{
+        entity_id: "c_a",
+        display_name: "OFFICER A",
+        occurrence_count: 5,
+        occurrence_ids: ["occ_a"],
+        evidence: %{}
+      }
+
+      char_b = %{
+        entity_id: "c_b",
+        display_name: "OFFICER",
+        occurrence_count: 3,
+        occurrence_ids: ["occ_b"],
+        evidence: %{}
+      }
+
+      char_c = %{
+        entity_id: "c_c",
+        display_name: "OFFICER C",
+        occurrence_count: 2,
+        occurrence_ids: ["occ_c"],
+        evidence: %{}
+      }
+
+      mock_system_one = fn state, _questions ->
+        names = [state.name_a, state.name_b]
+
+        # A = B (identical), B = C (identical), but A != C (distinct_different)
+        rel =
+          cond do
+            "OFFICER A" in names and "OFFICER" in names -> :same_person
+            "OFFICER" in names and "OFFICER C" in names -> :same_person
+            true -> :distinct_people
+          end
+
+        {:ok, state,
+         %{
+           answers: %{
+             "same_person" => %{
+               noul: if(rel == :same_person, do: 0.99, else: 0.01)
+             },
+             "relationship" => %{
+               choice: rel,
+               confidence: 0.99,
+               probabilities: %{rel => 0.99}
+             }
+           }
+         }}
+      end
+
+      services = %{
+        system_one: mock_system_one,
+        inference: fn item, _cfg -> {:ok, item, %{}} end
+      }
+
+      cast_data = %{characters: [char_a, char_b, char_c], occurrences: []}
+      defn = Identity.definition()
+
+      ctx =
+        Context.new(services: services)
+        |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
+
+      assert {:ok, final_ctx} = Runner.run(defn, ctx)
+      result = final_ctx.artifacts[:assemble_identities].data
+
+      assert result.conflicts != []
+      assert result.coverage.complete == false
+      assert Enum.any?(result.conflicts, &(&1.reason == :cannot_link_contradiction))
+    end
+  end
+
+  test "accepted same-person decisions can merge aliases in the same scene" do
+    a = %{
+      entity_id: "a",
+      display_name: "NOVA",
+      occurrence_count: 1,
+      occurrence_ids: ["oa"],
+      evidence: %{}
+    }
+
+    b = %{
+      entity_id: "b",
+      display_name: "DR. NOVA",
+      occurrence_count: 1,
+      occurrence_ids: ["ob"],
+      evidence: %{}
+    }
+
+    pair = %{
+      id: "ab",
+      char_a: a,
+      char_b: b,
+      relationship_hypothesis: :alias_candidate,
+      co_occurring: true
+    }
+
+    decisions = %{
+      pair.id => %{
+        "same_person" => %{outcome: :confident_yes, answer: %{noul: 0.99}},
+        "relationship" => %{outcome: :act, answer: %{choice: "same_person"}}
+      }
+    }
+
+    assert {:ok, result} =
+             Identity.assemble_identities(
+               Context.new(),
+               %{
+                 generate_pairs: %{
+                   characters: [a, b],
+                   occurrences: [],
+                   pairs: [pair],
+                   co_occurrences: MapSet.new([{"a", "b"}])
+                 },
+                 verify_pairs: %{decisions: decisions}
+               },
+               %{}
+             )
+
+    assert result.total_canonical_characters == 1
+    assert result.coverage.complete
+  end
+
+  test "contradictory components remain separate regardless of edge order" do
+    chars =
+      for id <- ["a", "b", "c"],
+          do: %{
+            entity_id: id,
+            display_name: id,
+            occurrence_count: 1,
+            occurrence_ids: [id],
+            evidence: %{}
+          }
+
+    [a, b, c] = chars
+    ab = %{id: "ab", char_a: a, char_b: b}
+    bc = %{id: "bc", char_a: b, char_b: c}
+
+    for edges <- [[ab, bc], [bc, ab]] do
+      {clusters, conflicts} = Identity.build_clusters(chars, edges, MapSet.new([{"a", "c"}]))
+      assert length(clusters) == 3
+      assert Enum.sort(Enum.map(clusters, & &1.member_ids)) == [["a"], ["b"], ["c"]]
+      assert Enum.any?(conflicts, &(&1.reason == :cannot_link_contradiction))
+    end
+  end
+
+  test "missing and duplicate provisional bindings fail before proposal dispatch" do
+    c = %{entity_id: "one", display_name: "TECH", evidence: %{}}
+
+    for {characters, occurrences, error} <- [
+          {[%{c | entity_id: nil}], [], :missing_provisional_entity_id},
+          {[c, c], [], :duplicate_provisional_entity_id},
+          {[c], [%{scene_ordinal: 1, character_name: "TECH"}], :unbound_character_occurrence}
+        ] do
+      assert {:error, ^error} =
+               Identity.generate_pairs(
+                 Context.new(),
+                 %{cast: %{characters: characters, occurrences: occurrences}},
+                 %{}
+               )
+    end
+  end
+
+  test "proposal caps preserve exact deferred counts and incomplete coverage" do
+    chars =
+      for id <- ["a", "b", "c", "d"],
+          do: %{entity_id: id, display_name: "TECH", evidence: %{}, occurrence_count: 1}
+
+    ctx =
+      Context.new(
+        opts: [
+          resource_limits: ResourceLimits.new(max_pair_proposals: 1)
+        ]
+      )
+
+    assert {:ok, generated} =
+             Identity.generate_pairs(ctx, %{cast: %{characters: chars, occurrences: []}}, %{})
+
+    assert length(generated.pairs) == 1
+    assert generated.total_pairs == 6
+    assert generated.unassessed_pairs_count == 5
+
+    assert length(Enum.uniq(generated.unassessed_pairs ++ Enum.map(generated.pairs, & &1.id))) ==
+             6
+
+    assert {:ok, result} = Identity.assemble_identities(ctx, %{generate_pairs: generated}, %{})
+    refute result.coverage.complete
+    assert result.coverage.unassessed_pairs_count == 5
+    assert result.name_to_entity_id == %{}
   end
 
   defp test_services do
@@ -195,7 +459,11 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
      %{
        answers: %{
          "same_person" => %{
-           noul: if(relation in [:family_relative, :distinct_different], do: 0.01, else: 0.99)
+           noul:
+             if(relation in [:family_relative, :distinct_different, :distinct_people],
+               do: 0.01,
+               else: 0.99
+             )
          },
          "relationship" => %{
            choice: relation,

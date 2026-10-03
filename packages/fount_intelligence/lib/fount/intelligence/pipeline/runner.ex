@@ -194,6 +194,12 @@ defmodule Fount.Intelligence.Pipeline.Runner do
   # System One Pack Execution
   # ============================================================================
 
+  defp callback_exported?(module, fun, arity) when is_atom(module) do
+    Code.ensure_loaded?(module) and function_exported?(module, fun, arity)
+  end
+
+  defp callback_exported?(_not_atom, _fun, _arity), do: false
+
   defp execute_system_one_pack(%Stage{} = stage, %Context{} = context, inputs) do
     client = Map.get(context.services, :system_one)
     handler = stage.handler
@@ -202,7 +208,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
 
     packs =
       cond do
-        function_exported?(handler, :packs, 2) ->
+        callback_exported?(handler, :packs, 2) ->
           handler.packs(context, inputs)
 
         true ->
@@ -261,7 +267,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     try do
       {state, questions} =
         cond do
-          function_exported?(handler, :to_pack, 2) ->
+          callback_exported?(handler, :to_pack, 2) ->
             handler.to_pack(pack, context)
 
           is_map(pack) and Map.has_key?(pack, :state) and Map.has_key?(pack, :questions) ->
@@ -272,7 +278,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
         end
 
       cond do
-        function_exported?(handler, :evaluate_pack, 4) ->
+        callback_exported?(handler, :evaluate_pack, 4) ->
           handler.evaluate_pack(client, pack, config, context)
 
         is_function(client, 2) ->
@@ -303,7 +309,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
 
     items =
       cond do
-        function_exported?(handler, :items, 2) ->
+        callback_exported?(handler, :items, 2) ->
           handler.items(context, inputs)
 
         true ->
@@ -350,7 +356,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
 
     eval_states =
       Enum.map(items, fn item ->
-        if function_exported?(handler, :to_state, 2) do
+        if callback_exported?(handler, :to_state, 2) do
           handler.to_state(item, context)
         else
           item
@@ -393,7 +399,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
 
     escalated =
       cond do
-        function_exported?(handler, :escalated_items, 2) ->
+        callback_exported?(handler, :escalated_items, 2) ->
           handler.escalated_items(context, inputs)
 
         true ->
@@ -450,7 +456,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
   defp execute_single_inference(client, item, config, handler, context) do
     try do
       cond do
-        function_exported?(handler, :call_inference, 3) ->
+        callback_exported?(handler, :call_inference, 3) ->
           handler.call_inference(client, item, context)
 
         is_function(client, 2) ->

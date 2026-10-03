@@ -19,8 +19,10 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     Budget,
     Context,
     Definition,
+    ObserveBridge,
     Stage
   }
+  alias Fount.Observe
 
   @doc """
   Executes a pipeline definition against a context.
@@ -222,34 +224,13 @@ defmodule Fount.Intelligence.Pipeline.Runner do
   end
 
   defp dispatch_system_one_packs(stage, context, packs) do
-    client = Map.get(context.services, :system_one)
-    handler = stage.handler
-    concurrency = Map.get(stage.config, :concurrency, 8)
-    gate_config = Map.get(stage.config, :gating, %{})
     est_cost_per_pack = Map.get(stage.config, :est_cost_per_pack, 0.0005)
     total_est = length(packs) * est_cost_per_pack
 
     case Budget.reserve(context.budget, total_est) do
       {:ok, updated_budget} ->
         ctx_with_budget = %{context | budget: updated_budget}
-
-        results =
-          packs
-          |> Task.async_stream(
-            fn pack -> evaluate_single_pack(client, pack, stage.config, handler, context) end,
-            max_concurrency: concurrency,
-            timeout: 30_000,
-            on_timeout: :kill_task,
-            zip_input_on_exit: true
-          )
-          |> Enum.map(&normalize_stream_result/1)
-
-        actual_cost = length(packs) * 0.0004
-        settled_budget = Budget.settle(ctx_with_budget.budget, actual_cost, total_est)
-        final_context = %{ctx_with_budget | budget: settled_budget}
-
-        processed = aggregate_pack_results(results, gate_config)
-        {:ok, processed, final_context}
+        dispatch_reserved_packs(stage, ctx_with_budget, packs, total_est)
 
       {:error, :budget_exhausted, updated_budget} ->
         Logger.warning("System One pack dispatch halted: budget limit reached ($0.15)")
@@ -266,6 +247,42 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     end
   end
 
+  defp dispatch_reserved_packs(stage, context, packs, total_est) do
+    case Map.get(context.services, :system_one) || Map.get(context.services, :observe) do
+      nil ->
+        released_budget = Budget.release_reservation(context.budget, total_est)
+        {:error, {:missing_service, :system_one}, %{context | budget: released_budget}}
+
+      client ->
+        execute_system_one_packs(client, stage, context, packs, total_est)
+    end
+  end
+
+  defp execute_system_one_packs(client, stage, context, packs, total_est) do
+    handler = stage.handler
+    concurrency = Map.get(stage.config, :concurrency, 8)
+    gate_config = Map.get(stage.config, :gating, %{})
+
+    results = run_packs_stream(packs, client, stage.config, handler, context, concurrency)
+    actual_cost = extract_stream_cost(results, total_est)
+    settled_budget = Budget.settle(context.budget, actual_cost, total_est)
+    final_context = %{context | budget: settled_budget}
+    processed = aggregate_pack_results(results, gate_config)
+    {:ok, processed, final_context}
+  end
+
+  defp run_packs_stream(packs, client, config, handler, context, concurrency) do
+    packs
+    |> Task.async_stream(
+      fn pack -> evaluate_single_pack(client, pack, config, handler, context) end,
+      max_concurrency: concurrency,
+      timeout: 30_000,
+      on_timeout: :kill_task,
+      zip_input_on_exit: true
+    )
+    |> Enum.map(&normalize_stream_result/1)
+  end
+
   defp normalize_stream_result({:ok, {:ok, item, resp}}), do: {:ok, item, resp}
   defp normalize_stream_result({:ok, {:ok, resp}}), do: {:ok, nil, resp}
   defp normalize_stream_result({:ok, {:error, item, reason}}), do: {:error, item, reason}
@@ -273,10 +290,6 @@ defmodule Fount.Intelligence.Pipeline.Runner do
   defp normalize_stream_result({:ok, other}), do: {:ok, nil, other}
   defp normalize_stream_result({:exit, {reason, pack}}), do: {:error, pack, {:task_exit, reason}}
   defp normalize_stream_result({:exit, reason}), do: {:error, nil, {:task_exit, reason}}
-
-  defp evaluate_single_pack(nil, pack, _config, _handler, _context) do
-    {:ok, pack, %{mock: true}}
-  end
 
   defp evaluate_single_pack(client, pack, config, handler, context) do
     {state, questions} = unpack_pack_state_questions(pack, config, handler, context)
@@ -304,6 +317,9 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     cond do
       callback_exported?(handler, :evaluate_pack, 4) ->
         handler.evaluate_pack(client, pack, config, context)
+
+      match?(%Observe.Provider{}, client) ->
+        ObserveBridge.evaluate_pack(client, pack, state, questions)
 
       is_function(client, 2) ->
         invoke_pack_fun(client, pack, state, questions)
@@ -343,28 +359,12 @@ defmodule Fount.Intelligence.Pipeline.Runner do
   end
 
   defp dispatch_system_one_batch(stage, context, items) do
-    client = Map.get(context.services, :system_one)
-    handler = stage.handler
-    gate_config = Map.get(stage.config, :gating, %{})
     est_cost = length(items) * 0.0003
 
     case Budget.reserve(context.budget, est_cost) do
       {:ok, updated_budget} ->
         ctx_with_budget = %{context | budget: updated_budget}
-
-        case run_batch_evaluation(client, items, stage.config, handler, context) do
-          {:ok, evaluated_items} ->
-            actual_cost = length(items) * 0.00025
-            settled_budget = Budget.settle(ctx_with_budget.budget, actual_cost, est_cost)
-            final_context = %{ctx_with_budget | budget: settled_budget}
-
-            processed = aggregate_batch_results(evaluated_items, gate_config)
-            {:ok, processed, final_context}
-
-          {:error, reason} ->
-            settled_budget = Budget.release_reservation(ctx_with_budget.budget, est_cost)
-            {:error, reason, %{context | budget: settled_budget}}
-        end
+        dispatch_reserved_batch(stage, ctx_with_budget, items, est_cost)
 
       {:error, :budget_exhausted, updated_budget} ->
         Logger.warning("System One batch dispatch halted: budget limit reached ($0.15)")
@@ -380,8 +380,37 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     end
   end
 
-  defp run_batch_evaluation(nil, items, _config, _handler, _context) do
-    {:ok, Enum.map(items, fn item -> {item, %{mock: true}} end)}
+  defp dispatch_reserved_batch(stage, context, items, est_cost) do
+    case Map.get(context.services, :system_one) || Map.get(context.services, :observe) do
+      nil ->
+        released_budget = Budget.release_reservation(context.budget, est_cost)
+        {:error, {:missing_service, :system_one}, %{context | budget: released_budget}}
+
+      client ->
+        execute_system_one_batch(client, stage, context, items, est_cost)
+    end
+  end
+
+  defp execute_system_one_batch(client, stage, context, items, est_cost) do
+    handler = stage.handler
+    gate_config = Map.get(stage.config, :gating, %{})
+    evaluate_and_aggregate_batch(client, items, stage.config, handler, context, context, est_cost, gate_config)
+  end
+
+  defp evaluate_and_aggregate_batch(client, items, config, handler, context, ctx_with_budget, est_cost, gate_config) do
+    case run_batch_evaluation(client, items, config, handler, context) do
+      {:ok, evaluated_items} ->
+        actual_cost = extract_batch_cost(evaluated_items, est_cost)
+        settled_budget = Budget.settle(ctx_with_budget.budget, actual_cost, est_cost)
+        final_context = %{ctx_with_budget | budget: settled_budget}
+
+        processed = aggregate_batch_results(evaluated_items, gate_config)
+        {:ok, processed, final_context}
+
+      {:error, reason} ->
+        settled_budget = Budget.release_reservation(ctx_with_budget.budget, est_cost)
+        {:error, reason, %{context | budget: settled_budget}}
+    end
   end
 
   defp run_batch_evaluation(client, items, config, handler, context) do
@@ -400,29 +429,22 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     end)
   end
 
-  defp dispatch_batch_evaluation(client, items, eval_states, questions)
-       when is_function(client, 2) do
-    case client.(eval_states, questions) do
-      {:ok, responses} when is_list(responses) ->
-        {:ok, Enum.zip(items, responses)}
-
-      other ->
-        {:error, {:client_error, other}}
-    end
-  end
-
   defp dispatch_batch_evaluation(client, items, eval_states, questions) do
-    if Code.ensure_loaded?(Fount.Observe) and function_exported?(Fount.Observe, :evaluate, 3) do
-      case Fount.Observe.evaluate(client, eval_states, questions) do
-        {:ok, batch} when is_map(batch) ->
-          responses = Map.get(batch, :responses, [])
-          {:ok, Enum.zip(items, responses)}
+    cond do
+      match?(%Observe.Provider{}, client) ->
+        ObserveBridge.evaluate_batch(client, items, eval_states, questions)
 
-        other ->
-          {:error, {:observe_error, other}}
-      end
-    else
-      {:ok, Enum.map(items, fn item -> {item, %{mock: true}} end)}
+      is_function(client, 2) ->
+        case client.(eval_states, questions) do
+          {:ok, responses} when is_list(responses) ->
+            {:ok, Enum.zip(items, responses)}
+
+          other ->
+            {:error, {:client_error, other}}
+        end
+
+      true ->
+        {:error, {:unsupported_batch_client, client}}
     end
   end
 
@@ -448,45 +470,12 @@ defmodule Fount.Intelligence.Pipeline.Runner do
   end
 
   defp dispatch_targeted_inference(stage, context, escalated) do
-    client = Map.get(context.services, :inference)
-    handler = stage.handler
-    concurrency = Map.get(stage.config, :concurrency, 4)
     est_cost = length(escalated) * 0.003
 
     case Budget.reserve(context.budget, est_cost) do
       {:ok, updated_budget} ->
         ctx_with_budget = %{context | budget: updated_budget}
-
-        raw_results =
-          escalated
-          |> Task.async_stream(
-            fn item ->
-              execute_single_inference(client, item, stage.config, handler, context)
-            end,
-            max_concurrency: concurrency,
-            timeout: 45_000,
-            on_timeout: :kill_task,
-            zip_input_on_exit: true
-          )
-          |> Enum.map(&normalize_stream_result/1)
-
-        {successful, failed} =
-          Enum.split_with(raw_results, fn
-            {:ok, _item, _output} -> true
-            _ -> false
-          end)
-
-        resolved =
-          Enum.map(successful, fn {:ok, item, output} -> %{item: item, output: output} end)
-
-        unresolvable =
-          Enum.map(failed, fn {:error, item, reason} -> %{item: item, reason: reason} end)
-
-        actual_cost = length(escalated) * 0.0025
-        settled_budget = Budget.settle(ctx_with_budget.budget, actual_cost, est_cost)
-        final_context = %{ctx_with_budget | budget: settled_budget}
-
-        {:ok, %{resolved: resolved, unresolvable: unresolvable}, final_context}
+        dispatch_reserved_inference(stage, ctx_with_budget, escalated, est_cost)
 
       {:error, :budget_exhausted, updated_budget} ->
         Logger.warning("Inference dispatch halted: budget limit reached")
@@ -497,8 +486,43 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     end
   end
 
-  defp execute_single_inference(nil, item, _config, _handler, _context) do
-    {:ok, item, %{"status" => "mock_resolved"}}
+  defp dispatch_reserved_inference(stage, context, escalated, est_cost) do
+    case Map.get(context.services, :inference) do
+      nil ->
+        released_budget = Budget.release_reservation(context.budget, est_cost)
+        {:error, {:missing_service, :inference}, %{context | budget: released_budget}}
+
+      client ->
+        execute_targeted_inference(client, stage, context, escalated, est_cost)
+    end
+  end
+
+  defp execute_targeted_inference(client, stage, context, escalated, est_cost) do
+    handler = stage.handler
+    concurrency = Map.get(stage.config, :concurrency, 4)
+
+    raw_results = run_inference_stream(escalated, client, stage.config, handler, context, concurrency)
+    {successful, failed} = Enum.split_with(raw_results, &match?({:ok, _item, _output}, &1))
+    resolved = Enum.map(successful, fn {:ok, item, output} -> %{item: item, output: output} end)
+    unresolvable = Enum.map(failed, fn {:error, item, reason} -> %{item: item, reason: reason} end)
+
+    actual_cost = extract_inference_cost(successful, est_cost)
+    settled_budget = Budget.settle(context.budget, actual_cost, est_cost)
+    final_context = %{context | budget: settled_budget}
+
+    {:ok, %{resolved: resolved, unresolvable: unresolvable}, final_context}
+  end
+
+  defp run_inference_stream(escalated, client, config, handler, context, concurrency) do
+    escalated
+    |> Task.async_stream(
+      fn item -> execute_single_inference(client, item, config, handler, context) end,
+      max_concurrency: concurrency,
+      timeout: 45_000,
+      on_timeout: :kill_task,
+      zip_input_on_exit: true
+    )
+    |> Enum.map(&normalize_stream_result/1)
   end
 
   defp execute_single_inference(client, item, config, handler, context) do
@@ -562,9 +586,6 @@ defmodule Fount.Intelligence.Pipeline.Runner do
 
   defp aggregate_pack_results(stream_results, gate_config) do
     Enum.reduce(stream_results, %{accepted: [], refined: [], escalated: [], decisions: %{}}, fn
-      {:ok, _pack, %{mock: true}}, acc ->
-        acc
-
       {:ok, item, resp}, acc ->
         aggregate_decision(item, resp, acc, gate_config)
 
@@ -575,55 +596,180 @@ defmodule Fount.Intelligence.Pipeline.Runner do
 
   defp aggregate_batch_results(evaluated_items, gate_config) do
     Enum.reduce(evaluated_items, %{accepted: [], refined: [], escalated: [], decisions: %{}}, fn
-      {_item, %{mock: true}}, acc ->
-        acc
-
       {item, resp}, acc ->
         aggregate_decision(item, resp, acc, gate_config)
     end)
   end
 
   defp aggregate_decision(item, resp, acc, gate_config) do
-    answers = extract_answers(resp)
     act_thresh = Map.get(gate_config, :act_threshold, 0.85)
     review_thresh = Map.get(gate_config, :review_threshold, 0.65)
     margin_thresh = Map.get(gate_config, :margin, 0.25)
 
-    decision_outcomes =
-      Enum.map(answers, fn {key, answer} ->
-        outcome = gate_single_answer(answer, act_thresh, review_thresh, margin_thresh)
-        {key, outcome, answer}
+    cand_decisions_from_resp = extract_candidate_decisions(resp)
+    answers = extract_answers(resp)
+    {prefixed_by_cand, standard_answers} = split_prefixed_answers(answers)
+
+    merged_cand_answers =
+      Map.merge(prefixed_by_cand, cand_decisions_from_resp, fn _k, v1, v2 ->
+        Map.merge(v1, v2)
       end)
 
-    overall_disposition = decide_overall_disposition(decision_outcomes)
+    new_cand_decisions =
+      Map.new(merged_cand_answers, fn {cand_id, q_map} ->
+        outcomes =
+          Enum.map(q_map, fn {q_key, answer} ->
+            outcome = gate_single_answer(answer, act_thresh, review_thresh, margin_thresh)
+            {to_string(q_key), %{outcome: outcome, answer: answer}}
+          end)
 
-    decision_summary =
+        {to_string(cand_id), Map.new(outcomes)}
+      end)
+
+    decision_outcomes =
+      Enum.map(standard_answers, fn {key, answer} ->
+        outcome = gate_single_answer(answer, act_thresh, review_thresh, margin_thresh)
+        {to_string(key), outcome, answer}
+      end)
+
+    item_decision_summary =
       Map.new(decision_outcomes, fn {k, out, ans} -> {k, %{outcome: out, answer: ans}} end)
 
     item_id = item_identifier(item)
 
-    new_decisions =
-      if item_id, do: Map.put(acc.decisions, item_id, decision_summary), else: acc.decisions
+    updated_decisions =
+      acc.decisions
+      |> Map.merge(new_cand_decisions)
+      |> then(fn d ->
+        if item_id && map_size(item_decision_summary) > 0 do
+          Map.put(d, item_id, item_decision_summary)
+        else
+          d
+        end
+      end)
 
-    apply_disposition(overall_disposition, item, acc, new_decisions)
+    cand_outcomes =
+      Enum.flat_map(new_cand_decisions, fn {_cid, q_map} ->
+        Enum.map(q_map, fn {k, v} -> {k, v.outcome, v.answer} end)
+      end)
+
+    all_outcomes = decision_outcomes ++ cand_outcomes
+
+    overall_disposition = decide_overall_disposition(all_outcomes)
+    apply_disposition(overall_disposition, item, acc, updated_decisions)
   end
 
+  defp extract_candidate_decisions(%{candidate_decisions: cd}) when is_map(cd), do: cd
+  defp extract_candidate_decisions(%{"candidate_decisions" => cd}) when is_map(cd), do: cd
+  defp extract_candidate_decisions(_), do: %{}
+
+  defp split_prefixed_answers(answers) do
+    Enum.reduce(answers, {%{}, %{}}, &classify_answer_entry/2)
+  end
+
+  defp classify_answer_entry({k, v}, {prefixed, standard}) do
+    k_str = to_string(k)
+
+    case String.split(k_str, "__", parts: 2) do
+      [cand_id, q_name] when cand_id != "" and q_name != "" ->
+        updated_cand = Map.update(prefixed, cand_id, %{q_name => v}, &Map.put(&1, q_name, v))
+        {updated_cand, standard}
+
+      _ ->
+        {prefixed, Map.put(standard, k_str, v)}
+    end
+  end
+
+  defp extract_stream_cost(results, fallback_cost) do
+    total_tokens =
+      Enum.reduce(results, 0, fn
+        {:ok, _item, resp}, acc ->
+          usage = extract_usage(resp)
+          acc + Map.get(usage, "total_tokens", 0) + Map.get(usage, :total_tokens, 0)
+
+        _, acc ->
+          acc
+      end)
+
+    if total_tokens > 0 do
+      Float.round(total_tokens * 0.000003, 6)
+    else
+      fallback_cost
+    end
+  end
+
+  defp extract_batch_cost(evaluated_items, fallback_cost) do
+    total_tokens =
+      Enum.reduce(evaluated_items, 0, fn
+        {_item, resp}, acc ->
+          usage = extract_usage(resp)
+          acc + Map.get(usage, "total_tokens", 0) + Map.get(usage, :total_tokens, 0)
+
+        _, acc ->
+          acc
+      end)
+
+    if total_tokens > 0 do
+      Float.round(total_tokens * 0.000003, 6)
+    else
+      fallback_cost
+    end
+  end
+
+  defp extract_inference_cost(successful, fallback_cost) do
+    total_tokens =
+      Enum.reduce(successful, 0, fn
+        {:ok, _item, resp}, acc ->
+          usage = extract_usage(resp)
+          acc + Map.get(usage, "total_tokens", 0) + Map.get(usage, :total_tokens, 0)
+
+        _, acc ->
+          acc
+      end)
+
+    if total_tokens > 0 do
+      Float.round(total_tokens * 0.000003, 6)
+    else
+      fallback_cost
+    end
+  end
+
+  defp extract_usage(%{usage: u}) when is_map(u), do: u
+  defp extract_usage(%{"usage" => u}) when is_map(u), do: u
+  defp extract_usage(%{resource_usage: %{"usage_reported" => [first | _]}}) when is_map(first),
+    do: first
+  defp extract_usage(_), do: %{}
+
   defp extract_answers(%{answers: a}) when is_map(a), do: a
-  defp extract_answers(a) when is_map(a), do: a
+  defp extract_answers(%{"answers" => a}) when is_map(a), do: a
+
+  defp extract_answers(resp) when is_map(resp) do
+    Map.drop(resp, [
+      :candidate_decisions,
+      "candidate_decisions",
+      :usage,
+      "usage",
+      :resource_usage,
+      "resource_usage",
+      :cost,
+      "cost"
+    ])
+  end
+
   defp extract_answers(_), do: %{}
 
   defp item_identifier(%{id: id}), do: id
   defp item_identifier(%{"id" => id}), do: id
   defp item_identifier(_), do: nil
 
-  defp decide_overall_disposition([]), do: :escalate
+  defp decide_overall_disposition([]), do: :act
 
   defp decide_overall_disposition(decision_outcomes) do
     cond do
       Enum.any?(decision_outcomes, fn {_, out, _} -> out in [:escalate, :ambiguous] end) ->
         :escalate
 
-      Enum.any?(decision_outcomes, fn {_, out, _} -> out in [:review, :confident_no] end) ->
+      Enum.any?(decision_outcomes, fn {_, out, _} -> out == :review end) ->
         :review
 
       true ->

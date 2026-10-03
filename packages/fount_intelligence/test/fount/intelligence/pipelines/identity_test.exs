@@ -43,7 +43,7 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       defn = Identity.definition()
 
       ctx =
-        Context.new()
+        Context.new(services: test_services())
         |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
 
       assert {:ok, final_ctx} = Runner.run(defn, ctx)
@@ -76,7 +76,8 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       defn = Identity.definition()
 
       ctx =
-        Context.new() |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
+        Context.new(services: test_services())
+        |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
 
       assert {:ok, final_ctx} = Runner.run(defn, ctx)
       result = final_ctx.artifacts[:assemble_identities].data
@@ -116,7 +117,8 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       defn = Identity.definition()
 
       ctx =
-        Context.new() |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
+        Context.new(services: test_services())
+        |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
 
       assert {:ok, final_ctx} = Runner.run(defn, ctx)
       result = final_ctx.artifacts[:assemble_identities].data
@@ -151,7 +153,8 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       defn = Identity.definition()
 
       ctx =
-        Context.new() |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
+        Context.new(services: test_services())
+        |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
 
       assert {:ok, final_ctx} = Runner.run(defn, ctx)
       result = final_ctx.artifacts[:assemble_identities].data
@@ -165,4 +168,65 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       assert link.version_name == "OLD LOGAN"
     end
   end
+
+  defp test_services do
+    mock_system_one = fn state, _questions ->
+      if is_map(state) and Map.has_key?(state, :candidates) do
+        {:ok, state, %{candidate_decisions: evaluate_test_candidates(state.candidates)}}
+      else
+        {:ok, state, %{answers: %{"same_person" => %{noul: 0.90}}}}
+      end
+    end
+
+    mock_inference = fn item, _cfg ->
+      {:ok, item, %{"role" => "speech", "status" => "resolved"}}
+    end
+
+    %{system_one: mock_system_one, inference: mock_inference}
+  end
+
+  defp evaluate_test_candidates(candidates) do
+    Map.new(candidates, &build_test_candidate_entry/1)
+  end
+
+  defp build_test_candidate_entry(c) do
+    text = c[:text] || c["text"] || ""
+    ext = c[:ext] || c["ext"] || ""
+    id = c[:id] || c["id"]
+
+    role_choice = if printed_test_candidate?(text), do: :printed, else: :speech
+    is_os = String.contains?(ext, "O.S.")
+    is_vo = String.contains?(ext, "V.O.")
+    delivery_choice = test_delivery_choice(is_os, is_vo)
+    physical_noul = if is_os or is_vo, do: 0.05, else: 0.95
+
+    decisions = %{
+      "role" => %{
+        choice: role_choice,
+        confidence: 0.99,
+        probabilities: %{role_choice => 0.99}
+      },
+      "physical" => %{noul: physical_noul},
+      "delivery" => %{
+        choice: delivery_choice,
+        confidence: 0.98,
+        probabilities: %{delivery_choice => 0.98}
+      }
+    }
+
+    {id, decisions}
+  end
+
+  defp printed_test_candidate?(text) do
+    String.contains?(text, ":") or
+      byte_size(text) > 35 or
+      String.starts_with?(text, "WORK ORDER") or
+      String.starts_with?(text, "CHYRON") or
+      String.starts_with?(text, "INSERT") or
+      String.starts_with?(text, "TITLE")
+  end
+
+  defp test_delivery_choice(true, _), do: :off_screen
+  defp test_delivery_choice(_, true), do: :voice_over
+  defp test_delivery_choice(_, _), do: :direct
 end

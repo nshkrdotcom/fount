@@ -314,5 +314,24 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
       # Crashed packs were safely routed to escalated
       assert length(artifact.data.escalated) == 2
     end
+
+    test "fails with actionable error when required service is missing" do
+      stage =
+        Stage.new!(
+          id: :remote_stage,
+          type: :system_one_pack,
+          config: %{est_cost_per_pack: 0.001},
+          handler: TestPackHandler
+        )
+
+      defn = Definition.new!(id: :missing_svc_test, version: 1, stages: [stage])
+      ctx = Context.new(services: %{})
+
+      assert {:error, {:stage_failed, :remote_stage, {:missing_service, :system_one}}, final_ctx} =
+               Runner.run(defn, ctx)
+
+      # Reservation is released upon failure
+      assert final_ctx.budget.reserved_cost == 0.0
+    end
   end
 end

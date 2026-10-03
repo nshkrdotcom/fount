@@ -42,6 +42,81 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
     ]
   end
 
+  @doc "Returns candidate-specific questions for a candidate cue."
+  def candidate_questions(candidate) do
+    [
+      {"role", role_question(candidate)},
+      {"physical", physical_question(candidate)},
+      {"delivery", delivery_question(candidate)}
+    ]
+  end
+
+  @doc "Builds role question for candidate."
+  def role_question(candidate) do
+    text = candidate_text(candidate)
+    ext = candidate_extension(candidate)
+
+    prompt =
+      "Classify the dramatic function of candidate cue '#{text}' #{ext} in its immediate scene context."
+
+    Question.choice(prompt, [
+      {"speech", "A character delivering spoken dialogue."},
+      {"printed", "On-screen printed text: sign, insert, letter, title card, or screen display."},
+      {"direction", "Technical instruction, camera direction, sound cue, or transition."},
+      {"ambiguous", "Context is insufficient or contradictory to determine role."}
+    ])
+  end
+
+  @doc "Builds physical presence question for candidate."
+  def physical_question(candidate) do
+    text = candidate_text(candidate)
+
+    prompt =
+      "Is '#{text}' physically present in the scene location (not a voice-over, off-screen telephone voice, or memory)?"
+
+    Question.noul(prompt)
+  end
+
+  @doc "Builds delivery mode question for candidate."
+  def delivery_question(candidate) do
+    text = candidate_text(candidate)
+    ext = candidate_extension(candidate)
+    prompt = "What is the dialogue delivery mode for '#{text}' #{ext}?"
+
+    Question.choice(prompt, [
+      {"direct", "Spoken directly aloud within the scene."},
+      {"off_screen", "Spoken off-screen by someone nearby (O.S.)."},
+      {"voice_over", "Spoken as voice-over or narration (V.O.)."},
+      {"filtered", "Transmitted via telephone, radio, or electronic speaker filter."}
+    ])
+  end
+
+  @doc "Builds pack questions mapped by candidate ID prefix (e.g. c_123__role)."
+  def pack_questions(candidates) when is_list(candidates) do
+    Enum.flat_map(candidates, fn c ->
+      id = candidate_id(c)
+
+      [
+        {"#{id}__role", role_question(c)},
+        {"#{id}__physical", physical_question(c)},
+        {"#{id}__delivery", delivery_question(c)}
+      ]
+    end)
+  end
+
+  defp candidate_id(%{id: id}), do: id
+  defp candidate_id(%{"id" => id}), do: id
+  defp candidate_id(_), do: "unknown"
+
+  defp candidate_text(%{text: t}) when is_binary(t), do: t
+  defp candidate_text(%{"text" => t}) when is_binary(t), do: t
+  defp candidate_text(_), do: "CUE"
+
+  defp candidate_extension(%{extension: e}) when is_binary(e) and e != "", do: e
+  defp candidate_extension(%{ext: e}) when is_binary(e) and e != "", do: e
+  defp candidate_extension(%{"ext" => e}) when is_binary(e) and e != "", do: e
+  defp candidate_extension(_), do: ""
+
   @doc "Returns the static fingerprint of the question suite."
   def fingerprint do
     questions()

@@ -139,7 +139,19 @@ defmodule Fount.Intelligence.Pipelines.Cast do
             candidates: chunk,
             state: %{
               scene: scene_num,
-              candidates: Enum.map(chunk, fn c -> %{id: c.id, text: c.text, ext: c.extension} end)
+              candidates:
+                Enum.map(chunk, fn c ->
+                  %{
+                    id: c.id,
+                    text: c.text,
+                    ext: c.extension,
+                    scene_id: c.scene_id,
+                    scene_ordinal: c.scene_ordinal,
+                    context: c.context,
+                    evidence: c.evidence,
+                    dual: c.dual
+                  }
+                end)
             }
           }
         end)
@@ -162,7 +174,8 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
   @impl Fount.Intelligence.Pipeline.StageHandler
   def to_pack(pack, _context) do
-    {pack.state, Questions.Cast.prepared()}
+    questions = Questions.Cast.pack_questions(pack.candidates)
+    {pack.state, questions}
   end
 
   # ============================================================================
@@ -199,23 +212,12 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     resolved_by_id = index_resolved_overrides(Map.get(resolve, :resolved, []))
     unresolvable_ids = collect_unresolvable_ids(Map.get(resolve, :unresolvable, []))
 
-    candidate_decisions =
-      Map.new(all_candidates, fn candidate ->
-        disposition = resolve_candidate_disposition(candidate, decisions_map, resolved_by_id)
-        {candidate.id, disposition}
-      end)
+    grouped = partition_candidates(all_candidates, decisions_map, resolved_by_id)
 
-    {character_cues, printed_cues} =
-      Enum.split_with(all_candidates, fn c ->
-        Map.get(candidate_decisions, c.id) != :printed_text
-      end)
-
-    canonical_characters = build_canonical_characters(character_cues)
-    occurrences = build_speaker_occurrences(character_cues, canonical_characters)
-    printed_documents = build_printed_documents(printed_cues)
-
-    coverage_complete =
-      MapSet.size(unresolvable_ids) == 0 and Map.get(classify, :partial_reason) == nil
+    canonical_characters = build_canonical_characters(grouped.speaker)
+    occurrences = build_speaker_occurrences(grouped.speaker, canonical_characters, decisions_map)
+    printed_documents = build_printed_documents(grouped.printed_text)
+    coverage_complete = check_coverage_complete(grouped.unresolved, unresolvable_ids, classify)
 
     result = %{
       characters: canonical_characters,
@@ -224,14 +226,54 @@ defmodule Fount.Intelligence.Pipelines.Cast do
       occurrence_count: length(occurrences),
       printed_documents: printed_documents,
       printed_count: length(printed_documents),
+      direction_cues: grouped.direction,
+      unresolved: grouped.unresolved,
+      unresolved_count: length(grouped.unresolved),
       total_cues_processed: length(all_candidates),
       coverage: %{
         complete: coverage_complete,
-        unassessed_cues: MapSet.to_list(unresolvable_ids)
+        unassessed_cues:
+          MapSet.to_list(unresolvable_ids) ++ Enum.map(grouped.unresolved, & &1.candidate_id)
       }
     }
 
     {:ok, result}
+  end
+
+  defp partition_candidates(candidates, decisions_map, resolved_by_id) do
+    init = %{speaker: [], printed_text: [], direction: [], unresolved: []}
+
+    candidates
+    |> Enum.reduce(init, fn candidate, acc ->
+      case resolve_candidate_disposition(candidate, decisions_map, resolved_by_id) do
+        :speaker ->
+          %{acc | speaker: [candidate | acc.speaker]}
+
+        :printed_text ->
+          %{acc | printed_text: [candidate | acc.printed_text]}
+
+        :direction ->
+          %{acc | direction: [candidate | acc.direction]}
+
+        {:unresolved, reason} ->
+          unres = %{
+            candidate_id: candidate.id,
+            text: candidate.text,
+            extension: candidate.extension,
+            scene_ordinal: candidate.scene_ordinal,
+            reason: reason
+          }
+
+          %{acc | unresolved: [unres | acc.unresolved]}
+      end
+    end)
+    |> Map.new(fn {k, list} -> {k, Enum.reverse(list)} end)
+  end
+
+  defp check_coverage_complete(unresolved_items, unresolvable_ids, classify) do
+    Enum.empty?(unresolved_items) and
+      MapSet.size(unresolvable_ids) == 0 and
+      Map.get(classify, :partial_reason) == nil
   end
 
   defp index_resolved_overrides(resolved_list) do
@@ -274,25 +316,76 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     |> Enum.sort_by(& &1.occurrence_count, :desc)
   end
 
-  defp build_speaker_occurrences(character_cues, canonical_characters) do
+  defp build_speaker_occurrences(character_cues, canonical_characters, decisions_map) do
     entity_id_by_name = Map.new(canonical_characters, &{&1.display_name, &1.entity_id})
 
     Enum.map(character_cues, fn c ->
-      entity_id = Map.get(entity_id_by_name, c.text)
-
-      %{
-        occurrence_id: "#{entity_id}:occ:#{c.id}",
-        entity_id: entity_id,
-        element_id: c.id,
-        character_name: c.text,
-        role: :speaker,
-        scene_id: c.scene_id,
-        scene_ordinal: c.scene_ordinal,
-        evidence: c.evidence,
-        extension: c.extension,
-        dual: c.dual
-      }
+      build_single_occurrence(c, Map.get(entity_id_by_name, c.text), decisions_map)
     end)
+  end
+
+  defp build_single_occurrence(c, entity_id, decisions_map) do
+    cand_decisions = Map.get(decisions_map, c.id, %{})
+    ext = c.extension || ""
+    presence = resolve_presence(cand_decisions, ext)
+    delivery = resolve_delivery(cand_decisions, ext)
+
+    %{
+      occurrence_id: "#{entity_id}:occ:#{c.id}",
+      entity_id: entity_id,
+      element_id: c.id,
+      character_name: c.text,
+      role: :speaker,
+      presence: presence,
+      delivery: delivery,
+      scene_id: c.scene_id,
+      scene_ordinal: c.scene_ordinal,
+      evidence: c.evidence,
+      extension: c.extension,
+      dual: c.dual
+    }
+  end
+
+  defp resolve_presence(cand_decisions, ext) do
+    physical_dec = Map.get(cand_decisions, "physical") || Map.get(cand_decisions, :physical)
+    is_os_or_vo = String.contains?(ext, "O.S.") or String.contains?(ext, "V.O.")
+
+    cond do
+      match?(%{outcome: :confident_no}, physical_dec) ->
+        false
+
+      low_physical_confidence?(physical_dec) ->
+        false
+
+      is_os_or_vo ->
+        false
+
+      true ->
+        true
+    end
+  end
+
+  defp low_physical_confidence?(%{answer: %{noul: noul}}) when is_number(noul) and noul <= 0.2, do: true
+  defp low_physical_confidence?(_), do: false
+
+  defp resolve_delivery(cand_decisions, ext) do
+    delivery_dec = Map.get(cand_decisions, "delivery") || Map.get(cand_decisions, :delivery)
+
+    case delivery_dec do
+      %{answer: %{choice: choice}} when choice in [:direct, "direct"] -> :direct
+      %{answer: %{choice: choice}} when choice in [:off_screen, "off_screen"] -> :off_screen
+      %{answer: %{choice: choice}} when choice in [:voice_over, "voice_over"] -> :voice_over
+      %{answer: %{choice: choice}} when choice in [:filtered, "filtered"] -> :filtered
+      _ -> fallback_delivery(ext)
+    end
+  end
+
+  defp fallback_delivery(ext) do
+    cond do
+      String.contains?(ext, "O.S.") -> :off_screen
+      String.contains?(ext, "V.O.") -> :voice_over
+      true -> :direct
+    end
   end
 
   defp build_printed_documents(printed_cues) do
@@ -322,28 +415,72 @@ defmodule Fount.Intelligence.Pipelines.Cast do
         role_decision =
           Map.get(candidate_decisions, "role") || Map.get(candidate_decisions, :role)
 
-        disposition_from_decision(role_decision, candidate.flagged_non_character?)
+        disposition_from_decision(role_decision, candidate)
 
       candidate.flagged_non_character? ->
         :printed_text
 
       true ->
-        :speaker
+        {:unresolved, :unassessed_candidate}
     end
   end
 
-  defp disposition_from_override(%{"role" => role}) when role in ["printed", "direction"],
+  defp disposition_from_override(%{"role" => role}) when role in ["printed", :printed],
     do: :printed_text
 
-  defp disposition_from_override("printed"), do: :printed_text
-  defp disposition_from_override(_), do: :speaker
+  defp disposition_from_override(%{"role" => role}) when role in ["direction", :direction],
+    do: :direction
 
-  defp disposition_from_decision(%{answer: %{choice: c}}, _)
-       when c in [:printed, "printed", :direction, "direction"], do: :printed_text
-
-  defp disposition_from_decision(%{answer: %{choice: c}}, _) when c in [:speech, "speech"],
+  defp disposition_from_override(%{"role" => role}) when role in ["speech", :speech],
     do: :speaker
 
-  defp disposition_from_decision(_, true), do: :printed_text
-  defp disposition_from_decision(_, false), do: :speaker
+  defp disposition_from_override("printed"), do: :printed_text
+  defp disposition_from_override("direction"), do: :direction
+  defp disposition_from_override("speech"), do: :speaker
+
+  defp disposition_from_override(%{role: role}) when role in [:printed, "printed"],
+    do: :printed_text
+
+  defp disposition_from_override(%{role: role}) when role in [:direction, "direction"],
+    do: :direction
+
+  defp disposition_from_override(%{role: role}) when role in [:speech, "speech"],
+    do: :speaker
+
+  defp disposition_from_override(_), do: :speaker
+
+  defp disposition_from_decision(%{outcome: :act, answer: %{choice: c}}, _candidate)
+       when c in [:printed, "printed"],
+       do: :printed_text
+
+  defp disposition_from_decision(%{outcome: :act, answer: %{choice: c}}, _candidate)
+       when c in [:direction, "direction"],
+       do: :direction
+
+  defp disposition_from_decision(%{outcome: :act, answer: %{choice: c}}, _candidate)
+       when c in [:speech, "speech"],
+       do: :speaker
+
+  defp disposition_from_decision(%{outcome: :confident_yes, answer: %{choice: c}}, _candidate)
+       when c in [:speech, "speech"],
+       do: :speaker
+
+  defp disposition_from_decision(%{outcome: :ambiguous}, _candidate),
+    do: {:unresolved, :ambiguous_role}
+
+  defp disposition_from_decision(%{outcome: outcome}, _candidate)
+       when outcome in [:review, :escalate],
+       do: {:unresolved, :unresolved_role_decision}
+
+  defp disposition_from_decision(%{answer: %{choice: c}}, _candidate)
+       when c in [:printed, "printed"],
+       do: :printed_text
+
+  defp disposition_from_decision(%{answer: %{choice: c}}, _candidate)
+       when c in [:speech, "speech"],
+       do: :speaker
+
+  defp disposition_from_decision(nil, %{flagged_non_character?: true}), do: :printed_text
+  defp disposition_from_decision(nil, _candidate), do: {:unresolved, :unassessed_candidate}
+  defp disposition_from_decision(_, _candidate), do: {:unresolved, :missing_decision}
 end

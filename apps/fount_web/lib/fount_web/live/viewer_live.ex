@@ -40,9 +40,7 @@ defmodule FountWeb.ViewerLive do
   def handle_params(params, _uri, socket) do
     if socket.assigns[:project] do
       source =
-        ProjectContext.source_token(
-          Map.get(params, "source", "current")
-        )
+        ProjectContext.source_token(Map.get(params, "source", "current"))
 
       case ProjectContext.load(socket.assigns.current_owner, socket.assigns.project["key"],
              source: source

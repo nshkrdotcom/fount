@@ -16,7 +16,7 @@ defmodule Fount.Intelligence.Pipeline.Budget do
     settled_cost: 0.0,
     reserved_cost: 0.0,
     unknown_exposure: 0.0,
-    exposure_state: :exact,
+    exposure_state: :estimated,
     dispatched_count: 0,
     settled_count: 0,
     exhausted?: false

@@ -30,7 +30,7 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
     # Build a source-bound request with verified target, evidence, and provenance
     request = build_request(req_id, req_input, context, pack)
 
-    case Observe.evaluate(provider, [request], questions) do
+    case Observe.evaluate(provider, [request], questions, observe_opts(context)) do
       {:ok, %Batch{entries: [%Batch.Entry{status: status, observations: obs}]} = batch}
       when status in [:complete, :ok] ->
         answers = unpack_observations(obs)
@@ -59,7 +59,7 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
   def evaluate_batch(provider, items, eval_states, questions, context \\ nil) do
     requests = build_batch_requests(items, eval_states, context)
 
-    case Observe.evaluate(provider, requests, questions) do
+    case Observe.evaluate(provider, requests, questions, observe_opts(context)) do
       {:ok, %Batch{entries: entries} = batch} ->
         {:ok, map_batch_entries(entries, items, batch)}
 
@@ -67,6 +67,9 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
         {:error, reason}
     end
   end
+
+  defp observe_opts(%{opts: opts}), do: Keyword.take(opts, [:cancellation, :run_id])
+  defp observe_opts(_), do: []
 
   defp build_batch_requests(items, eval_states, context) do
     Enum.zip_with(items, eval_states, fn item, state ->

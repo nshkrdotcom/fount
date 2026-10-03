@@ -649,18 +649,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
          Enum.any?(directions, &(&1.id == candidate.id)), do: "non_character", else: "unresolved"
   end
 
-  defp build_canonical_usage_trace(%{budget: %Budget{settled_cost: cost, exposure_state: exp}}) do
-    [
-      %{
-        "provider" => "observe",
-        "model" => "system_one_observation",
-        "actual_cost" => cost,
-        "currency" => "USD",
-        "exposure_state" => to_string(exp),
-        "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601()
-      }
-    ]
-  end
+  defp build_canonical_usage_trace(ctx), do: Keyword.get(ctx.opts, :usage_trace, [])
 
   defp ensure_string_keys(map) when is_map(map) do
     Map.new(map, fn {k, v} -> {to_string(k), ensure_string_keys(v)} end)

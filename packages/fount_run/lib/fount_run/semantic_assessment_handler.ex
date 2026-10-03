@@ -7,7 +7,7 @@ defmodule FountRun.SemanticAssessmentHandler do
   alias FountWorkshop.SemanticAssessment
   alias FountWorkshop.Writing.Budget
 
-  @stages ~w(semantic_intake semantic_plan semantic_extract semantic_reconcile semantic_validate semantic_persist)
+  @stages ~w(semantic_intake semantic_execute semantic_plan semantic_extract semantic_reconcile semantic_validate semantic_persist)
 
   @impl true
   def execute(%{"stage" => stage} = claim, opts) when stage in @stages do
@@ -57,8 +57,11 @@ defmodule FountRun.SemanticAssessmentHandler do
            schedule(
              repo,
              claim,
-             "semantic_plan",
-             Map.put(envelope, "semantic_runtime", %{"source" => descriptor}),
+             "semantic_execute",
+             Map.put(envelope, "semantic_runtime", %{
+               "source" => descriptor,
+               "pipeline" => "generic_v2"
+             }),
              opts
            ) do
       {:ok,
@@ -68,7 +71,55 @@ defmodule FountRun.SemanticAssessmentHandler do
          "model" => request["model"],
          "reasoning_effort" => request["reasoning_effort"],
          "changes_canon" => false,
-         "next_stage" => "semantic_plan"
+         "next_stage" => "semantic_execute"
+       }}
+    end
+  end
+
+  defp execute_stage("semantic_execute", claim, envelope, opts) do
+    repo = Keyword.fetch!(opts, :repo)
+    request = envelope["semantic_request"]
+    source = envelope["semantic_runtime"]["source"]
+    hook = DispatchHook.new(repo, claim, opts)
+
+    with {:ok, screenplay} <-
+           CorePersistence.load_revision(repo, request["screenplay_id"], request["revision_id"]),
+         {:ok, client} <- inference(opts),
+         {:ok, aggregate} <-
+           SemanticAssessment.run(source["visible_source"],
+             screenplay: screenplay,
+             run_id: claim["run_id"],
+             services: %{
+               observe: Keyword.get(opts, :observe),
+               inference: SemanticAssessment.pipeline_inference(client, hook, opts)
+             },
+             metadata: prompt_binding(request, source),
+             dispatch_hook: hook,
+             cancellation: Keyword.get(opts, :cancellation)
+           ),
+         :ok <-
+           store_action(opts, :progress, %{
+             "assessment_id" => request["assessment_id"],
+             "coverage" => aggregate["coverage"]
+           }),
+         runtime <-
+           envelope["semantic_runtime"]
+           |> Map.put("aggregate", aggregate)
+           |> Map.put("usage_trace", aggregate["usage_trace"]),
+         {:ok, next} <-
+           schedule(
+             repo,
+             claim,
+             "semantic_persist",
+             Map.put(envelope, "semantic_runtime", runtime),
+             opts
+           ) do
+      {:ok,
+       %{
+         "status" => "semantic_pipeline_validated",
+         "scheduled_step_id" => next["id"],
+         "changes_canon" => false,
+         "next_stage" => "semantic_persist"
        }}
     end
   end
@@ -221,7 +272,10 @@ defmodule FountRun.SemanticAssessmentHandler do
       "result" => aggregate,
       "coverage" => aggregate["coverage"],
       "usage_trace" => runtime["usage_trace"] || [],
-      "provider_returned_model" => returned_model(runtime["usage_trace"] || []),
+      "provider_returned_model" =>
+        returned_model(
+          Enum.filter(runtime["usage_trace"] || [], &(&1["model"] == SemanticAssessment.model()))
+        ),
       "partial_reason" => runtime["partial_reason"]
     }
 
@@ -234,6 +288,44 @@ defmodule FountRun.SemanticAssessmentHandler do
          "run_status" => "completed_nonmutating",
          "changes_canon" => false
        }}
+    end
+  end
+
+  defp verify_checkpoint(
+         claim,
+         %{"semantic_runtime" => %{"pipeline" => "generic_v2"} = runtime} = envelope,
+         opts
+       ) do
+    request = envelope["semantic_request"]
+
+    with :ok <- enforce_policy(request),
+         {:ok, screenplay} <-
+           CorePersistence.load_revision(
+             Keyword.fetch!(opts, :repo),
+             request["screenplay_id"],
+             request["revision_id"]
+           ),
+         {:ok, source} <- SemanticAssessment.source_descriptor(screenplay),
+         :ok <- source_binding(request, source),
+         true <- runtime["source"] == source or {:error, :semantic_checkpoint_source_mismatch},
+         :ok <-
+           ExecutionStore.domain_guard(
+             Keyword.fetch!(opts, :repo),
+             claim,
+             :semantic,
+             request["assessment_id"]
+           ) do
+      case runtime["aggregate"] do
+        nil ->
+          :ok
+
+        aggregate ->
+          SemanticAssessment.validate_pipeline_result(
+            aggregate,
+            source["visible_source"],
+            screenplay
+          )
+      end
     end
   end
 

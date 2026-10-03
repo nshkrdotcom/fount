@@ -722,7 +722,7 @@ defmodule FountRun.ExecutionStore do
         run,
         claim,
         operation_id <> ":usage",
-        "inference",
+        if(attrs.mode == "system_one", do: "measurement_states", else: "inference"),
         1,
         attrs.reserved_cost_microunits,
         attrs.currency
@@ -935,6 +935,7 @@ defmodule FountRun.ExecutionStore do
            "iterate",
            "decide",
            "deliver",
+           "semantic_execute",
            "semantic_plan",
            "semantic_extract",
            "semantic_reconcile",

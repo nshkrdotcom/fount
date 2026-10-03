@@ -122,10 +122,7 @@ defmodule FountWeb.Services do
       {:ok, :codex, config} ->
         cli_path = Keyword.get(config, :cli_path, "codex")
 
-        case FountWorkshop.SemanticAssessment.preflight(
-               cli_path: cli_path,
-               auth_asserted: Keyword.get(config, :auth_asserted, false)
-             ) do
+        case semantic_preflight(config, cli_path) do
           {:ok, _} ->
             %{
               "mode" => "codex",
@@ -176,6 +173,19 @@ defmodule FountWeb.Services do
     end
   end
 
+  defp semantic_preflight(config, cli_path) do
+    case observe_config() do
+      {:ok, :system_one, _} ->
+        FountWorkshop.SemanticAssessment.preflight(
+          cli_path: cli_path,
+          auth_asserted: Keyword.get(config, :auth_asserted, false)
+        )
+
+      _ ->
+        {:error, :semantic_system_one_not_configured}
+    end
+  end
+
   def assessment_client do
     case semantic_assessment_config() do
       {:ok, :codex, config} ->
@@ -202,10 +212,8 @@ defmodule FountWeb.Services do
   end
 
   defp semantic_worker_step_opts(owner_id, run) do
-    screenplay_id = run["screenplay_id"]
-
     with {:ok, client} <- assessment_client(),
-         {:ok, observe} <- observe_provider(screenplay_id, run) do
+         {:ok, observe} <- assessment_observe(client) do
       callback = fn
         :recovery, payload ->
           FountWeb.SemanticStore.fail_interrupted_assessment(
@@ -242,12 +250,29 @@ defmodule FountWeb.Services do
        [
          inference: client,
          observe: observe,
-         system_one: observe,
          semantic_store: callback,
          lease_ms: 15_000,
          heartbeat_ms: 5_000,
          artifact_root: Application.fetch_env!(:fount_web, :artifact_root)
        ]}
+    end
+  end
+
+  defp assessment_observe(client) do
+    case semantic_assessment_config() do
+      {:ok, :deterministic_fixture, _} ->
+        if function_exported?(client.adapter, :pipeline_observe, 1),
+          do: {:ok, client.adapter.pipeline_observe(client)},
+          else: {:error, :semantic_fixture_observe_missing}
+
+      {:ok, :codex, _} ->
+        case observe_config() do
+          {:ok, :system_one, config} -> system_one_provider(config)
+          _ -> {:error, :semantic_system_one_not_configured}
+        end
+
+      _ ->
+        {:error, :semantic_assessment_not_configured}
     end
   end
 

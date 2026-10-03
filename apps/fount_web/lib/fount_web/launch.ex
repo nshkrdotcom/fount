@@ -327,7 +327,7 @@ defmodule FountWeb.Launch do
           "max_malformed_repairs_per_call" => 1,
           "max_transient_retries" => 2,
           "max_inference_calls" => limits["max_inference_calls"],
-          "max_measurement_states" => 0,
+          "max_measurement_states" => 500,
           "money" => nil
         }
       }

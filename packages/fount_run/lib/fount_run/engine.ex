@@ -14,6 +14,13 @@ defmodule FountRun.Engine do
   end
 
   defp execute_claim(repo, claim, registry, context, opts) do
+    opts =
+      Keyword.put_new_lazy(
+        opts,
+        :cancellation,
+        &FountWorkshop.SemanticAssessment.new_cancellation/0
+      )
+
     case StageRegistry.fetch(registry, claim["stage"]) do
       {:ok, handler} ->
         with_heartbeat(repo, claim, opts, fn ->
@@ -83,10 +90,12 @@ defmodule FountRun.Engine do
     after
       interval ->
         if Process.alive?(parent) do
-          _ =
-            ExecutionStore.heartbeat(repo, claim,
-              lease_ms: Keyword.get(opts, :lease_ms, claim["lease_ms"])
-            )
+          case ExecutionStore.heartbeat(repo, claim,
+                 lease_ms: Keyword.get(opts, :lease_ms, claim["lease_ms"])
+               ) do
+            {:error, _} -> FountWorkshop.SemanticAssessment.cancel(opts[:cancellation])
+            _ -> :ok
+          end
 
           heartbeat_loop(repo, claim, interval, opts, parent)
         end

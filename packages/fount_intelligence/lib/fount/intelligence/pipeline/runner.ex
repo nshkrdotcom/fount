@@ -19,6 +19,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     Budget,
     Context,
     Definition,
+    Dispatch,
     InferenceBridge,
     ObserveBridge,
     Stage
@@ -294,7 +295,26 @@ defmodule Fount.Intelligence.Pipeline.Runner do
 
     final_context = %{context | budget: final_budget}
     processed = aggregate_pack_results(results, gate_config)
+
+    trace =
+      Enum.flat_map(successful, fn {:ok, item, resp} ->
+        [
+          %{
+            "provider" => "system_one",
+            "request_id" => item_identifier(item),
+            "usage" => extract_usage(resp),
+            "cost_certainty" => "estimated"
+          }
+        ]
+      end)
+
+    final_context = append_usage(final_context, trace)
     {:ok, processed, final_context}
+  end
+
+  defp append_usage(context, trace) do
+    existing = Keyword.get(context.opts, :usage_trace, [])
+    %{context | opts: Keyword.put(context.opts, :usage_trace, existing ++ trace)}
   end
 
   defp run_packs_stream(packs, client, config, handler, context, concurrency) do
@@ -319,7 +339,10 @@ defmodule Fount.Intelligence.Pipeline.Runner do
 
   defp evaluate_single_pack(client, pack, config, handler, context) do
     {state, questions} = unpack_pack_state_questions(pack, config, handler, context)
-    dispatch_pack_client(client, pack, config, handler, context, state, questions)
+
+    Dispatch.call(context, pack, state, questions, fn ->
+      dispatch_pack_client(client, pack, config, handler, context, state, questions)
+    end)
   rescue
     e -> {:error, pack, {:worker_exception, Exception.message(e)}}
   catch
@@ -575,7 +598,8 @@ defmodule Fount.Intelligence.Pipeline.Runner do
 
     final_context = %{context | budget: final_budget}
 
-    {:ok, %{resolved: resolved, unresolvable: unresolvable}, final_context}
+    trace = Enum.flat_map(resolved, &(&1.output["usage_trace"] || []))
+    {:ok, %{resolved: resolved, unresolvable: unresolvable}, append_usage(final_context, trace)}
   end
 
   defp run_inference_stream(escalated, client, config, handler, context, concurrency) do

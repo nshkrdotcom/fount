@@ -81,6 +81,22 @@ defmodule Fount.Intelligence.Pipeline.InferenceBridge do
     end
   end
 
+  def prompt(item), do: build_prompt(item)
+
+  def schema do
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "required" => ~w(role presence delivery confidence),
+      "properties" => %{
+        "role" => %{"type" => "string", "enum" => @valid_roles ++ ["ambiguous"]},
+        "presence" => %{"type" => "boolean"},
+        "delivery" => %{"type" => "string", "enum" => ~w(direct off_screen voice_over filtered)},
+        "confidence" => %{"type" => "number", "minimum" => 0, "maximum" => 1}
+      }
+    }
+  end
+
   defp build_prompt(item) do
     name = item_get(item, :text, "text", "UNKNOWN")
     ext = item_ext(item)
@@ -152,7 +168,8 @@ defmodule Fount.Intelligence.Pipeline.InferenceBridge do
       "presence" => presence,
       "delivery" => delivery,
       "status" => "resolved",
-      "usage" => out["usage"] || out[:usage] || %{}
+      "usage" => out["usage"] || out[:usage] || %{},
+      "usage_trace" => out["usage_trace"] || []
     }
 
     {:ok, item, normalized}

@@ -2,6 +2,8 @@ defmodule FountWorkshop.SemanticAssessment do
   @moduledoc "Host-neutral SI02 completion bridge through the existing Inference/ASM contracts."
 
   alias Fount.Intelligence.{ImportAssessment, ImportCompletion, ImportReview}
+  alias Fount.Intelligence.Pipeline.InferenceBridge
+  alias Fount.Observe.Cancellation
   alias FountWorkshop.Writing.Completion
 
   @model "gpt-6.1-sol"
@@ -18,6 +20,45 @@ defmodule FountWorkshop.SemanticAssessment do
   defdelegate run_pipeline(source, opts),
     to: Fount.Intelligence.Pipelines.ScreenplayImport,
     as: :run
+
+  defdelegate validate_pipeline_result(result, source, screenplay), to: ImportAssessment
+
+  @doc "Adapts targeted pipeline completions to the existing structured completion lane."
+  def pipeline_inference(client, hook, opts) do
+    fn item, _config -> pipeline_completion(client, item, hook, opts) end
+  end
+
+  defp pipeline_completion(client, item, hook, opts) do
+    validator = fn object -> validate_candidate(item, object) end
+
+    case Completion.complete(
+           client,
+           InferenceBridge.prompt(item),
+           InferenceBridge.schema(),
+           validator,
+           name: "semantic_candidate",
+           inference_options: [model: @model, options: [reasoning_effort: @effort]],
+           expected_model: @model,
+           decode_repairs: 1,
+           transient_retries: 0,
+           dispatch_hook: hook,
+           uncertain_transport_errors: true,
+           force_json_text: Keyword.get(opts, :force_json_text, false)
+         ) do
+      {:ok, object, trace} -> {:ok, item, Map.put(object, "usage_trace", trace)}
+      {:error, reason, _trace} -> {:error, item, reason}
+    end
+  end
+
+  defp validate_candidate(item, object) do
+    case InferenceBridge.validate_and_normalize_output(item, object) do
+      {:ok, _, %{"status" => "resolved"}} -> :ok
+      _ -> {:error, :invalid_candidate_resolution}
+    end
+  end
+
+  def new_cancellation, do: Cancellation.new()
+  def cancel(token), do: Cancellation.cancel(token)
 
   def model, do: @model
   def reasoning_effort, do: @effort

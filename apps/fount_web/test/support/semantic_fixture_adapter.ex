@@ -16,6 +16,69 @@ defmodule FountWeb.SemanticFixtureAdapter do
     )
   end
 
+  @doc "Explicit offline System One contract used only in deterministic fixture mode."
+  def pipeline_observe(client) do
+    fn state, _questions ->
+      if recipient = Keyword.get(client.adapter_opts, :capture_to),
+        do: send(recipient, {:semantic_fixture_observation, state})
+
+      fixture_observe(state)
+    end
+  end
+
+  defp fixture_observe(%{candidates: candidates}) do
+    {:ok,
+     %{
+       candidate_decisions: Map.new(candidates, &fixture_candidate/1),
+       usage: %{input_tokens: 0, output_tokens: 0}
+     }}
+  end
+
+  defp fixture_observe(state) do
+    relation =
+      case state[:relationship_hypothesis] do
+        :identical -> "identical"
+        :temporal_version -> "temporal_version"
+        :family_relative -> "family_relative"
+        _ -> "distinct_different"
+      end
+
+    {:ok,
+     %{
+       answers: %{
+         "same_person" => %{noul: if(relation == "identical", do: 0.99, else: 0.01)},
+         "relationship" => fixture_choice(relation)
+       },
+       usage: %{input_tokens: 0, output_tokens: 0}
+     }}
+  end
+
+  defp fixture_candidate(c) do
+    text = c[:text] || ""
+    ext = c[:ext] || ""
+    printed = String.contains?(text, ":") or byte_size(text) > 35
+    role = if printed, do: "printed", else: "speech"
+    delivery = fixture_delivery(ext)
+
+    {to_string(c.id),
+     %{
+       "role" => fixture_choice(role),
+       "physical" => %{noul: if(printed or delivery != "direct", do: 0.01, else: 0.99)},
+       "delivery" => fixture_choice(delivery)
+     }}
+  end
+
+  defp fixture_delivery(ext) do
+    cond do
+      String.contains?(ext, "V.O.") -> "voice_over"
+      String.contains?(ext, "O.S.") -> "off_screen"
+      true -> "direct"
+    end
+  end
+
+  defp fixture_choice(choice),
+    do: %{choice: choice, confidence: 0.99, probabilities: %{choice => 0.99}}
+
   @impl true
   def provider_kind, do: :local_model_endpoint
 

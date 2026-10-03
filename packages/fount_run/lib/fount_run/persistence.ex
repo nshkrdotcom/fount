@@ -79,7 +79,7 @@ defmodule FountRun.Persistence do
              optional_enum(
                filter,
                "stage",
-               ~w(intake investigate plan write check iterate decide deliver semantic_intake semantic_plan semantic_extract semantic_reconcile semantic_validate semantic_persist)
+               ~w(intake investigate plan write check iterate decide deliver semantic_intake semantic_execute semantic_plan semantic_extract semantic_reconcile semantic_validate semantic_persist)
              ) do
         conditions = ["screenplay_id=$1::text::uuid", "owner_type=$2", "owner_id=$3"]
         params = [context.screenplay_id, Atom.to_string(context.owner.type), context.owner.id]

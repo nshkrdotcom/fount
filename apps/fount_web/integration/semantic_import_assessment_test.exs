@@ -550,7 +550,9 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
     assert {:ok, %{project: project}} = create_import("SI02 durable worker launch")
 
     assert {:ok, %{run: run, access: access}} =
-             Launch.assess_project("test-owner", project["id"], %{"command_id" => "durable-worker"})
+             Launch.assess_project("test-owner", project["id"], %{
+               "command_id" => "durable-worker"
+             })
 
     assert {:ok, _} = FountRun.pause_run(Fount.Repo, run["id"], owner_context(run))
     assert {:ok, pid} = FountWeb.WorkerSupervisor.start_run(access)
@@ -558,6 +560,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
     try do
       assert Enum.any?(Store.launched_runs(Fount.Repo), &(&1["run_id"] == run["id"]))
       assert {:ok, ^pid} = FountWeb.WorkerSupervisor.start_run(access)
+
       assert Ecto.Adapters.SQL.query!(
                Fount.Repo,
                "SELECT count(*) FROM fount_run_provider_requests WHERE run_id=$1::text::uuid",
@@ -723,7 +726,10 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
     assert assessment["status"] == "failed"
     assert assessment["error"] == %{"reason" => "ambiguous_provider_outcome"}
     assert {:ok, root} = Fount.Persistence.load(Fount.Repo, project["key"])
-    assert {:ok, semantic} = FountWeb.SemanticContext.load(Fount.Repo, "test-owner", project, root)
+
+    assert {:ok, semantic} =
+             FountWeb.SemanticContext.load(Fount.Repo, "test-owner", project, root)
+
     assert semantic.assessment_state == :failed
   end
 

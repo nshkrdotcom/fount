@@ -588,7 +588,9 @@ defmodule FountWeb.SemanticContext do
 
   defp visible_person?(entity) do
     entity.kind == "character" and entity.occurrences != [] and entity.review_state != "rejected" and
-      (entity.source_origin != "manual" or entity.review_state == "confirmed")
+      (entity.source_origin != "manual" or entity.review_state == "confirmed") and
+      (entity.review_state == "confirmed" or
+         Enum.any?(entity.occurrences, &(&1.role != "printed_text")))
   end
 
   defp character_profile(entity, screenplay, confirmed_ids) do

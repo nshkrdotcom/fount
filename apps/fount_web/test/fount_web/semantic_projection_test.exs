@@ -42,6 +42,39 @@ defmodule FountWeb.SemanticProjectionTest do
     assert SemanticContext.cue_groups(inventory, rows, %{"cue_decisions" => [decision]}) == []
   end
 
+  test "printed-only model characters do not become Cast cards, while speaking identities retain printed evidence" do
+    source = "INT. OFFICE - DAY\n\nA form reads:\n\nWORK ORDER\nACCESS AUTHORIZED.\n"
+    screenplay = source |> Fount.parse!() |> Screenplay.from_document(cast_resolution: :manual)
+    inventory = screenplay |> SourceInventory.build() |> Model.plain()
+
+    row = %{
+      "handle_id" => "printed-person",
+      "local_id" => "printed-person",
+      "kind" => "character",
+      "label" => "WORK ORDER",
+      "assessment_origin" => "model",
+      "payload" => %{
+        "occurrences" => [%{"local_id" => "printed", "role" => "printed_text"}]
+      }
+    }
+
+    entities = SemanticContext.project_entities([row], [])
+    assert SemanticContext.character_profiles(entities, screenplay, inventory) == []
+
+    speaking =
+      update_in(
+        row,
+        ["payload", "occurrences"],
+        &(&1 ++ [%{"local_id" => "spoken", "role" => "speaker"}])
+      )
+
+    entities = SemanticContext.project_entities([speaking], [])
+    assert [profile] = SemanticContext.character_profiles(entities, screenplay, inventory)
+    assert profile.speaking_occurrences == 1
+    assert profile.presence_occurrences == 0
+    assert Enum.count(profile.occurrences, &(&1.role == "printed_text")) == 1
+  end
+
   test "negative cue decisions are not resurrected by partial fallback" do
     literal = %{
       "assessment_origin" => "manual",

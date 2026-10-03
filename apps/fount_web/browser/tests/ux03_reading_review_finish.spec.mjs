@@ -49,7 +49,10 @@ test('UX03 Reading is calm, exact search is source-bound, and narrow comparison 
   await expect(page.locator('.authoring-status')).toContainText(/Saved working draft/i);
 
   await openWorkspace(page, `/p/${key}`);
+  const readingDocument = await page.evaluate(() => performance.timeOrigin);
   await page.getByRole('link', {name: 'Working draft'}).click();
+  await expect(page).toHaveURL(/source=working/);
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(readingDocument);
   await expect(page.locator('#source-comparison')).toBeVisible();
   expect(await page.locator('[id]').evaluateAll(nodes => {const ids=nodes.map(n=>n.id);return ids.filter((id,index)=>ids.indexOf(id)!==index);})).toEqual([]);
   await page.setViewportSize({width:1440,height:400});
@@ -65,7 +68,7 @@ test('UX03 Reading is calm, exact search is source-bound, and narrow comparison 
       ranges:{left:left.scrollHeight-left.clientHeight, right:right.scrollHeight-right.clientHeight}};
   });
   expect(scrolls.forward.left).toBeGreaterThan(0);
-  expect(scrolls.forward.right).toBeGreaterThan(0);
+  expect(scrolls.forward.right, JSON.stringify(scrolls)).toBeGreaterThan(0);
   expect(scrolls.reverse.right).toBeGreaterThan(scrolls.forward.right);
   expect(scrolls.reverse.left / scrolls.ranges.left).toBeCloseTo(scrolls.reverse.right / scrolls.ranges.right, 2);
   await papers.evaluateAll(nodes => nodes.forEach(node => {node.scrollTop = 0;}));

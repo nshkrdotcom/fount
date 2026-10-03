@@ -39,7 +39,7 @@ cd "$APP/browser"
 npm ci
 npm run test:unit
 if [ -n "${FOUNT_PLAYWRIGHT_SPEC:-}" ]; then
-  npx playwright test "$FOUNT_PLAYWRIGHT_SPEC"
+  npx playwright test "$FOUNT_PLAYWRIGHT_SPEC" "$@"
 else
-  npx playwright test
+  npx playwright test "$@"
 fi

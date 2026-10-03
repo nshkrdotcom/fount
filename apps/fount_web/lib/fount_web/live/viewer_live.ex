@@ -291,11 +291,11 @@ defmodule FountWeb.ViewerLive do
         </div>
         <div class="named-source-picker" aria-label="Choose screenplay source">
           <span>Source</span>
-          <a
+          <.link
             :for={source <- @sources}
-            href={source_path(@project, source.token)}
+            patch={source_path(@project, source.token)}
             aria-current={if source.token == @selected_source.token, do: "page"}
-          >{source.label}</a>
+          >{source.label}</.link>
         </div>
       </section>
 

@@ -1287,6 +1287,7 @@ input, textarea, select { padding: .4rem .48rem; }
 .import-assessment-choice select { width: 100%; }
 .import-assessment-choice .scope-note { margin: 0; }
 .import-launch-progress { display: none; margin-top: .75rem; }
+.import-spinner { display: inline-block; width: 1rem; height: 1rem; margin-right: .5rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: middle; animation: assessment-spin .8s linear infinite; }
 .phx-submit-loading .import-launch-progress { display: block; }
 .ui-state__spinner { animation: assessment-spin 1s linear infinite; }
 @keyframes assessment-spin { to { transform: rotate(360deg); } }

@@ -139,7 +139,7 @@ defmodule FountWeb.ProjectLive do
             else: "/p/#{project["key"]}"
 
         {flash_kind, flash_text} = maybe_launch_import_assessment(socket, project, attrs, flash)
-        {:noreply, socket |> put_flash(flash_kind, flash_text) |> push_navigate(to: path)}
+        {:noreply, socket |> put_flash(flash_kind, flash_text) |> redirect(to: path)}
 
       {:error, reason} ->
         {:noreply, assign(socket, :error, human_error(reason))}
@@ -404,7 +404,7 @@ defmodule FountWeb.ProjectLive do
         <p class="scope-note">
           Character identities are unverified until source assessment and review. An assessment rereads the raw source to check printed-text false positives and people missed by the parser.
         </p>
-        <form phx-submit="open_import" class="compact-form">
+        <form id="open-screenplay-import" phx-submit="open_import" class="compact-form">
           <label for="import-project-title">Project title <span class="muted">optional</span></label>
           <input
             id="import-project-title"
@@ -443,7 +443,7 @@ defmodule FountWeb.ProjectLive do
           </div>
           <button type="submit" phx-disable-with="Opening screenplay…">Open screenplay</button>
           <div class="import-launch-progress" role="status" aria-live="polite">
-            <span class="ui-state__spinner" aria-hidden="true">◌</span>
+            <span class="import-spinner" aria-hidden="true"></span>
             Importing screenplay and preparing assessment…
           </div>
         </form>

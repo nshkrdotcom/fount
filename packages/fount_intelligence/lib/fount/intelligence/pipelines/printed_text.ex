@@ -99,7 +99,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
       MapSet.new(
         Enum.map(candidates, fn c ->
           span = c.content_span || c.source_span
-          {c.element_id, c.clean_text, span && span.byte_start}
+          {c.element_id, c.clean_text, span && span.byte_start, span && span.byte_end}
         end)
       )
 
@@ -108,7 +108,11 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
       |> Enum.map(&reviewed_printed_candidate(&1, screenplay))
       |> Enum.reject(fn c ->
         span = c.content_span || c.source_span
-        MapSet.member?(existing, {c.element_id, c.clean_text, span && span.byte_start})
+
+        MapSet.member?(
+          existing,
+          {c.element_id, c.clean_text, span && span.byte_start, span && span.byte_end}
+        )
       end)
 
     additions ++ candidates
@@ -231,8 +235,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
          _elements,
          _total
        ) do
-    text = elem.text |> Context.admissible_text() |> String.trim()
-    action_candidates = extract_action_candidates(text, elem, curr_ord)
+    action_candidates = extract_action_candidates(elem, curr_ord)
     {Enum.reverse(action_candidates) ++ acc, {curr_scene, curr_ord}}
   end
 
@@ -269,24 +272,26 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
       Enum.any?(@printed_contains, &String.contains?(upper, &1))
   end
 
-  defp extract_action_candidates(text, elem, scene_ord) do
-    lines = String.split(text, "\n")
-    base_span = elem.content_span || elem.source_span
+  defp extract_action_candidates(elem, scene_ord) do
+    raw = elem.raw_text || elem.text
+    base_span = elem.source_span || elem.content_span
     base_start = if base_span, do: base_span.byte_start, else: 0
+    base_line = if base_span, do: base_span.line_start, else: 1
 
-    {candidates, _offset} =
-      Enum.reduce(lines, {[], 0}, fn line, {acc, offset} ->
-        line_bytes = byte_size(line)
-        trimmed = String.trim(line)
-        lead_ws = leading_whitespace_bytes(line, trimmed)
-        line_start = base_start + offset + lead_ws
-        line_end = line_start + byte_size(trimmed)
+    matches = Regex.scan(~r/([^\r\n]+)(\r\n|\n|\r)?/, raw, return: :index)
 
-        new_items = parse_action_line(trimmed, line_start, line_end, base_span, elem, scene_ord)
-        {acc ++ new_items, offset + line_bytes + 1}
-      end)
+    matches
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {[{_, _}, {line_start, line_len} | _], line_idx} ->
+      line = binary_part(raw, line_start, line_len)
+      trimmed = String.trim(line)
+      lead_ws = leading_whitespace_bytes(line, trimmed)
+      exact_start = base_start + line_start + lead_ws
+      exact_end = exact_start + byte_size(trimmed)
+      exact_line = base_line + line_idx
 
-    candidates
+      parse_action_line(trimmed, exact_start, exact_end, exact_line, line_idx, elem, scene_ord)
+    end)
   end
 
   defp leading_whitespace_bytes(line, trimmed) do
@@ -296,7 +301,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
     end
   end
 
-  defp parse_action_line(trimmed, line_start, line_end, base_span, elem, scene_ord) do
+  defp parse_action_line(trimmed, line_start, line_end, line_num, line_idx, elem, scene_ord) do
     case Regex.run(@insert_regex, trimmed) do
       [_, marker, payload] ->
         clean_payload = String.trim(payload)
@@ -305,9 +310,9 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
         span = %Fount.Source.Span{
           byte_start: line_start,
           byte_end: line_end,
-          line_start: (base_span && base_span.line_start) || 1,
+          line_start: line_num,
           column_start: nil,
-          line_end: (base_span && base_span.line_end) || 1,
+          line_end: line_num,
           column_end: nil
         }
 
@@ -319,7 +324,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
             payload_text: clean_payload,
             clean_text: clean_name,
             element_id: elem.id,
-            line_index: 0,
+            line_index: line_idx,
             scene_ordinal: scene_ord,
             source_span: span,
             content_span: span

@@ -439,15 +439,21 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     raw_entities = Map.get(master, :entities, [])
     entities = build_canonical_entities(raw_entities, occurrences)
 
-    with {:ok, {entities, occurrences}} <-
-           normalize_canonical_assembly(entities, occurrences, span_bindings, metadata) do
+    with {:ok, {entities, occurrences, headings}} <-
+           normalize_canonical_assembly(
+             entities,
+             occurrences,
+             headings,
+             span_bindings,
+             metadata
+           ) do
       coverage = build_canonical_coverage(Map.get(master, :coverage, %{}), span_bindings)
       unresolved = build_canonical_unresolved(Map.get(master, :coverage, %{}))
       cue_decisions = build_canonical_cue_decisions(artifacts, occurrences, source)
       unsettled_cues = Enum.filter(cue_decisions, &(&1["disposition"] == "unresolved"))
       coverage = Map.put(coverage, "complete", coverage["complete"] and unsettled_cues == [])
       usage_trace = build_canonical_usage_trace(ctx)
-      summary = build_canonical_summary(Map.get(master, :summary, %{}))
+      summary = build_canonical_summary(Map.get(master, :summary, %{}), entities)
 
       {:ok,
        %{
@@ -474,23 +480,86 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
 
   @doc """
   Normalizes canonical assembly by validating unique non-empty identity support sets,
-  consolidating true duplicate extraction records with full occurrence remapping,
+  consolidating true duplicate extraction records with full occurrence and heading remapping,
   and rejecting collisions between distinct semantic entities.
   """
-  def normalize_canonical_assembly(entities, occurrences, span_bindings, metadata \\ %{}) do
+  def normalize_canonical_assembly(entities, occurrences, span_bindings) do
+    case normalize_canonical_assembly(entities, occurrences, [], span_bindings, %{}) do
+      {:ok, {surv_entities, surv_occs, _headings}} -> {:ok, {surv_entities, surv_occs}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def normalize_canonical_assembly(entities, occurrences, span_bindings, metadata)
+      when is_map(metadata) do
+    case normalize_canonical_assembly(entities, occurrences, [], span_bindings, metadata) do
+      {:ok, {surv_entities, surv_occs, _headings}} -> {:ok, {surv_entities, surv_occs}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def normalize_canonical_assembly(entities, occurrences, headings, span_bindings, metadata) do
     meta = %{
       "project_id" => metadata["project_id"] || "00000000-0000-0000-0000-000000000000",
       "revision_id" => metadata["revision_id"] || "00000000-0000-0000-0000-000000000000"
     }
 
-    entity_data = prepare_entity_support_data(entities, occurrences, span_bindings, meta)
+    with :ok <- validate_entity_local_ids(entities),
+         :ok <- validate_evidence_integrity(entities, occurrences, span_bindings) do
+      entity_data = prepare_entity_support_data(entities, occurrences, span_bindings, meta)
 
-    with :ok <- validate_non_empty_supports(entity_data),
-         {:ok, remap_data} <- consolidate_support_groups(entity_data),
-         {surviving_entities, surviving_occs} <-
-           apply_canonical_remap(entities, occurrences, remap_data),
-         :ok <- verify_unique_handles(surviving_entities, surviving_occs, span_bindings, meta) do
-      {:ok, {surviving_entities, surviving_occs}}
+      with :ok <- validate_non_empty_supports(entity_data),
+           {:ok, remap_data} <- consolidate_support_groups(entity_data),
+           {surviving_entities, surviving_occs, surviving_headings} <-
+             apply_canonical_remap(entities, occurrences, headings, remap_data),
+           :ok <- verify_unique_handles(surviving_entities, surviving_occs, span_bindings, meta) do
+        {:ok, {surviving_entities, surviving_occs, surviving_headings}}
+      end
+    end
+  end
+
+  defp validate_entity_local_ids(entities) do
+    by_id = Enum.group_by(entities, & &1["local_id"])
+
+    conflicts =
+      Enum.filter(by_id, fn {_id, group} ->
+        group
+        |> Enum.map(fn e -> {e["kind"], normalize_label(e["label"])} end)
+        |> Enum.uniq()
+        |> length() > 1
+      end)
+
+    if conflicts != [] do
+      {:error, {:conflicting_local_ids, Enum.map(conflicts, &elem(&1, 0))}}
+    else
+      :ok
+    end
+  end
+
+  defp validate_evidence_integrity(entities, occurrences, span_bindings) do
+    all_evidence =
+      Enum.flat_map(occurrences, fn occ ->
+        case occ["evidence"] || occ[:evidence] do
+          list when is_list(list) -> list
+          _ -> []
+        end
+      end) ++
+        Enum.flat_map(entities, fn ent ->
+          case ent["evidence"] || ent[:evidence] do
+            list when is_list(list) -> list
+            _ -> []
+          end
+        end)
+
+    invalid =
+      Enum.find(all_evidence, fn ev ->
+        match?(:error, ImportIdentity.valid_evidence_coords(ev, span_bindings))
+      end)
+
+    if invalid do
+      {:error, {:malformed_evidence, invalid}}
+    else
+      :ok
     end
   end
 
@@ -541,7 +610,13 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
 
     if all_same? do
       canonical_id = first.entity["local_id"]
-      duplicate_ids = tl(multiple) |> Enum.map(& &1.entity["local_id"])
+
+      duplicate_ids =
+        tl(multiple)
+        |> Enum.map(& &1.entity["local_id"])
+        |> Enum.reject(&(&1 == canonical_id))
+        |> Enum.uniq()
+
       new_remap = Enum.reduce(duplicate_ids, id_remap, &Map.put(&2, &1, canonical_id))
       merged_entity = merge_duplicate_records(first.entity, tl(multiple))
 
@@ -571,17 +646,30 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     end)
   end
 
-  defp apply_canonical_remap(entities, occurrences, {id_remap, consolidated_overrides}) do
+  defp apply_canonical_remap(entities, occurrences, headings, {id_remap, consolidated_overrides}) do
     consolidated_by_id = Map.new(consolidated_overrides, &{&1["local_id"], &1})
 
     surviving_entities =
       entities
+      |> Enum.uniq_by(& &1["local_id"])
       |> Enum.reject(&Map.has_key?(id_remap, &1["local_id"]))
       |> Enum.map(&Map.get(consolidated_by_id, &1["local_id"], &1))
 
     surviving_occurrences = remap_occurrences(occurrences, id_remap)
+    surviving_headings = remap_headings(headings, id_remap)
 
-    {surviving_entities, surviving_occurrences}
+    {surviving_entities, surviving_occurrences, surviving_headings}
+  end
+
+  defp remap_headings(headings, id_remap) when map_size(id_remap) == 0, do: headings
+
+  defp remap_headings(headings, id_remap) do
+    Enum.map(headings, fn heading ->
+      case Map.fetch(id_remap, heading["place_entity_id"]) do
+        {:ok, canonical_id} -> Map.put(heading, "place_entity_id", canonical_id)
+        :error -> heading
+      end
+    end)
   end
 
   defp remap_occurrences(occurrences, id_remap) when map_size(id_remap) == 0, do: occurrences
@@ -765,8 +853,15 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
 
   defp evidence_span_range(other), do: extract_span_range(other)
 
-  defp build_canonical_summary(summary) do
-    ensure_string_keys(summary)
+  defp build_canonical_summary(summary, entities) do
+    base = ensure_string_keys(summary)
+    chars = Enum.count(entities, &(&1["kind"] == "character"))
+    locs = Enum.count(entities, &(&1["kind"] == "location"))
+
+    base
+    |> Map.put("total_entities", length(entities))
+    |> Map.put("canonical_characters", chars)
+    |> Map.put("canonical_locations", locs)
   end
 
   defp build_canonical_coverage(raw_coverage, span_bindings) do

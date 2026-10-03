@@ -425,5 +425,171 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
       assert {:error, {:empty_identity_support, ["GHOST ENTITY"]}} =
                ScreenplayImport.normalize_canonical_assembly(entities, [], spans)
     end
+
+    test "preserves canonical entity when duplicate identical records share the same local_id" do
+      spans = %{"source" => %{"byte_start" => 0, "byte_end" => 100}}
+
+      entity = %{
+        "local_id" => "entity:doc:1",
+        "kind" => "document_text",
+        "label" => "WARRANT",
+        "evidence" => [
+          %{"span_id" => "source", "byte_start" => 10, "byte_end" => 20, "quote" => "WARRANT"}
+        ]
+      }
+
+      occurrences = [
+        %{
+          "local_id" => "occ:1",
+          "entity_id" => "entity:doc:1",
+          "role" => "printed_text",
+          "literal_element_id" => nil,
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 10, "byte_end" => 20, "quote" => "WARRANT"}
+          ]
+        }
+      ]
+
+      assert {:ok, {surviving_entities, surviving_occurrences}} =
+               ScreenplayImport.normalize_canonical_assembly([entity, entity], occurrences, spans)
+
+      assert length(surviving_entities) == 1
+      assert hd(surviving_entities)["local_id"] == "entity:doc:1"
+      assert length(surviving_occurrences) == 1
+      assert hd(surviving_occurrences)["entity_id"] == "entity:doc:1"
+    end
+
+    test "rejects conflicting entities that share identical local_id with different labels" do
+      spans = %{"source" => %{"byte_start" => 0, "byte_end" => 100}}
+
+      entities = [
+        %{
+          "local_id" => "entity:doc:1",
+          "kind" => "document_text",
+          "label" => "ALPHA",
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 10, "byte_end" => 20, "quote" => "ALPHA"}
+          ]
+        },
+        %{
+          "local_id" => "entity:doc:1",
+          "kind" => "document_text",
+          "label" => "BETA",
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 30, "byte_end" => 40, "quote" => "BETA"}
+          ]
+        }
+      ]
+
+      assert {:error, {:conflicting_local_ids, ["entity:doc:1"]}} =
+               ScreenplayImport.normalize_canonical_assembly(entities, [], spans)
+    end
+
+    test "rejects occurrences or entities with malformed evidence" do
+      spans = %{"source" => %{"byte_start" => 0, "byte_end" => 100}}
+
+      # 1. Non-map evidence
+      entity_bad_type = %{
+        "local_id" => "entity:doc:1",
+        "kind" => "document_text",
+        "label" => "BAD",
+        "evidence" => ["not-a-map"]
+      }
+
+      assert {:error, {:malformed_evidence, "not-a-map"}} =
+               ScreenplayImport.normalize_canonical_assembly([entity_bad_type], [], spans)
+
+      # 2. Unknown span_id
+      entity_unknown_span = %{
+        "local_id" => "entity:doc:1",
+        "kind" => "document_text",
+        "label" => "BAD",
+        "evidence" => [%{"span_id" => "nonexistent_span", "byte_start" => 10, "byte_end" => 20}]
+      }
+
+      assert {:error, {:malformed_evidence, _}} =
+               ScreenplayImport.normalize_canonical_assembly([entity_unknown_span], [], spans)
+
+      # 3. Reversed offsets
+      entity_reversed = %{
+        "local_id" => "entity:doc:1",
+        "kind" => "document_text",
+        "label" => "BAD",
+        "evidence" => [%{"span_id" => "source", "byte_start" => 20, "byte_end" => 10}]
+      }
+
+      assert {:error, {:malformed_evidence, _}} =
+               ScreenplayImport.normalize_canonical_assembly([entity_reversed], [], spans)
+    end
+
+    test "remaps heading place_entity_id when location entity is consolidated" do
+      spans = %{"source" => %{"byte_start" => 0, "byte_end" => 100}}
+
+      entities = [
+        %{
+          "local_id" => "loc:canonical",
+          "kind" => "location",
+          "label" => "INT. ROOM",
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 0, "byte_end" => 15, "quote" => "INT. ROOM"}
+          ]
+        },
+        %{
+          "local_id" => "loc:duplicate",
+          "kind" => "location",
+          "label" => "INT. ROOM",
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 0, "byte_end" => 15, "quote" => "INT. ROOM"}
+          ]
+        }
+      ]
+
+      occurrences = [
+        %{
+          "local_id" => "occ:0",
+          "entity_id" => "loc:canonical",
+          "role" => "location_heading",
+          "literal_element_id" => nil,
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 0, "byte_end" => 15, "quote" => "INT. ROOM"}
+          ]
+        },
+        %{
+          "local_id" => "occ:1",
+          "entity_id" => "loc:duplicate",
+          "role" => "location_heading",
+          "literal_element_id" => nil,
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 0, "byte_end" => 15, "quote" => "INT. ROOM"}
+          ]
+        }
+      ]
+
+      headings = [
+        %{
+          "element_id" => "h-1",
+          "place_entity_id" => "loc:duplicate",
+          "text" => "INT. ROOM - DAY",
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 0, "byte_end" => 15, "quote" => "INT. ROOM"}
+          ]
+        }
+      ]
+
+      assert {:ok, {surviving_entities, surviving_occs, surviving_headings}} =
+               ScreenplayImport.normalize_canonical_assembly(
+                 entities,
+                 occurrences,
+                 headings,
+                 spans,
+                 %{}
+               )
+
+      assert length(surviving_entities) == 1
+      assert hd(surviving_entities)["local_id"] == "loc:canonical"
+
+      assert hd(surviving_occs)["entity_id"] == "loc:canonical"
+      assert hd(surviving_headings)["place_entity_id"] == "loc:canonical"
+    end
   end
 end

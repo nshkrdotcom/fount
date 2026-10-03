@@ -259,4 +259,46 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
       assert "THIRD NOTE" in labels
     end
   end
+
+  describe "Phase 2 action insert precision: indentation and CRLF" do
+    test "extracts exact source slice matching candidate text for indented and CRLF inserts" do
+      source = "INT. ROOM - DAY\r\n\r\n  On the table:\r\n  INSERT: ALPHA\r\n  INSERT: BETA\r\n"
+      {:ok, screenplay} = Fount.parse(source)
+      ctx = Context.new(source: source, opts: [screenplay: screenplay])
+
+      assert {:ok, result} = PrintedText.extract_non_characters(ctx, %{}, %{})
+
+      action_cands = Enum.filter(result.candidates, &(&1.type == :action_insert))
+      assert length(action_cands) == 2
+
+      [alpha, beta] = action_cands
+      assert alpha.text == "INSERT: ALPHA"
+      assert beta.text == "INSERT: BETA"
+
+      # Verify exact byte slices from the raw CRLF and indented source match the text
+      alpha_slice =
+        binary_part(
+          source,
+          alpha.source_span.byte_start,
+          alpha.source_span.byte_end - alpha.source_span.byte_start
+        )
+
+      assert alpha_slice == "INSERT: ALPHA"
+
+      beta_slice =
+        binary_part(
+          source,
+          beta.source_span.byte_start,
+          beta.source_span.byte_end - beta.source_span.byte_start
+        )
+
+      assert beta_slice == "INSERT: BETA"
+
+      # Verify line indexing and accurate line numbers
+      assert alpha.line_index == 1
+      assert beta.line_index == 2
+      assert alpha.source_span.line_start == 4
+      assert beta.source_span.line_start == 5
+    end
+  end
 end

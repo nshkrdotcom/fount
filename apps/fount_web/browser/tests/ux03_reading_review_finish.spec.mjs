@@ -54,10 +54,24 @@ test('UX03 Reading is calm, exact search is source-bound, and narrow comparison 
   expect(await page.locator('[id]').evaluateAll(nodes => {const ids=nodes.map(n=>n.id);return ids.filter((id,index)=>ids.indexOf(id)!==index);})).toEqual([]);
   await page.setViewportSize({width:1440,height:400});
   const papers = page.locator('.source-comparison__paper');
-  // Let the resized columns finish layout and initial scroll events before the gesture.
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  await papers.first().evaluate(el => {el.scrollTop=80;el.dispatchEvent(new Event('scroll'));});
-  await expect.poll(() => papers.nth(1).evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
+  const scrolls = await papers.evaluateAll(([left, right]) => {
+    left.scrollTop = 80;
+    left.dispatchEvent(new Event('scroll'));
+    const forward = {left:left.scrollTop, right:right.scrollTop};
+    // A reverse input before either mirrored native event must also be applied.
+    right.scrollTop = Math.min(140, right.scrollHeight - right.clientHeight);
+    right.dispatchEvent(new Event('scroll'));
+    return {forward, reverse:{left:left.scrollTop, right:right.scrollTop},
+      ranges:{left:left.scrollHeight-left.clientHeight, right:right.scrollHeight-right.clientHeight}};
+  });
+  expect(scrolls.forward.left).toBeGreaterThan(0);
+  expect(scrolls.forward.right).toBeGreaterThan(0);
+  expect(scrolls.reverse.right).toBeGreaterThan(scrolls.forward.right);
+  expect(scrolls.reverse.left / scrolls.ranges.left).toBeCloseTo(scrolls.reverse.right / scrolls.ranges.right, 2);
+  await papers.evaluateAll(nodes => nodes.forEach(node => {node.scrollTop = 0;}));
+  await papers.first().hover();
+  await page.mouse.wheel(0, 60);
+  await expect.poll(() => papers.evaluateAll(([left, right]) => left.scrollTop > 0 && right.scrollTop > 0)).toBe(true);
   await page.setViewportSize({width: 390, height: 844});
   await expect(page.locator('.source-comparison__tabs')).toBeVisible();
   await page.locator('label[for="compare-proposed"]').click();

@@ -35,6 +35,16 @@ defmodule FountWeb.AnalysisLive do
   end
 
   @impl true
+  def handle_event("compare", params, socket) do
+    query = URI.encode_query(selection_params(params))
+
+    path =
+      "/p/#{socket.assigns.project_key}/analysis/#{socket.assigns.task_key}?#{query}#analysis-comparison"
+
+    {:noreply, push_patch(socket, to: path)}
+  end
+
+  @impl true
   def handle_info({:run_changed, run_id}, %{assigns: %{run_id: run_id}} = socket),
     do: {:noreply, refresh(socket)}
 
@@ -660,6 +670,7 @@ defmodule FountWeb.AnalysisLive do
                 action={"/p/#{@project_key}/analysis/#{@task_key}#analysis-comparison"}
                 method="get"
                 class="comparison-form"
+                phx-submit="compare"
               >
                 <input
                   type="hidden"
@@ -695,7 +706,12 @@ defmodule FountWeb.AnalysisLive do
                 <button type="submit">Compare stored evidence</button>
               </form>
 
-              <div class="comparison-state" data-comparison-state={@dashboard.comparison.state}>
+              <div
+                class="comparison-state"
+                data-comparison-state={@dashboard.comparison.state}
+                data-comparison-left={@params["left"] || ""}
+                data-comparison-right={@params["right"] || ""}
+              >
                 <strong>{to_string(@dashboard.comparison.state)}</strong>
                 <ul :if={@dashboard.comparison.reasons != []}>
                   <li :for={reason <- @dashboard.comparison.reasons}>{reason}</li>

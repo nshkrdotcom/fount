@@ -2,6 +2,6 @@
   "name": "fount-phase06-browser",
   "private": true,
   "version": "0.1.0",
-  "scripts": {"test": "playwright test"},
+  "scripts": {"test": "playwright test", "test:unit": "node --test unit/*.test.mjs"},
   "devDependencies": {"@playwright/test": "1.63.0"}
 }

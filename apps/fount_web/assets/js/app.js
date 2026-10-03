@@ -2,6 +2,7 @@ import "../css/app.css"
 import "phoenix_html"
 import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
+import {synchronizePapers} from "./source_comparison_scroll.mjs"
 
 const editable = (element) => element?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])")
 
@@ -686,19 +687,7 @@ const SourceComparison = {
     this.next = this.el.querySelector("[data-compare-next]")
     this.count = this.el.querySelector("[data-compare-count]")
     this.index = this.entries.length ? 0 : -1
-    this.syncing = false
-
-    this.syncScroll = (event) => {
-      if (this.syncing || this.papers.length < 2) return
-      const source = event.currentTarget
-      const target = this.papers.find((paper) => paper !== source)
-      if (!target) return
-      const maxSource = Math.max(1, source.scrollHeight - source.clientHeight)
-      const maxTarget = Math.max(0, target.scrollHeight - target.clientHeight)
-      this.syncing = true
-      target.scrollTop = (source.scrollTop / maxSource) * maxTarget
-      requestAnimationFrame(() => { this.syncing = false })
-    }
+    this.syncScroll = synchronizePapers(this.papers)
     this.paint = () => {
       this.entries.forEach((entry, index) => entry.classList.toggle("is-current-change", index === this.index))
       if (this.count) this.count.textContent = this.index >= 0 ? `Change ${this.index + 1} of ${this.entries.length}` : "No structural changes"

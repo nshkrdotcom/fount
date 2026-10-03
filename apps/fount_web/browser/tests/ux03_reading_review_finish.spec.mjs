@@ -54,6 +54,8 @@ test('UX03 Reading is calm, exact search is source-bound, and narrow comparison 
   expect(await page.locator('[id]').evaluateAll(nodes => {const ids=nodes.map(n=>n.id);return ids.filter((id,index)=>ids.indexOf(id)!==index);})).toEqual([]);
   await page.setViewportSize({width:1440,height:400});
   const papers = page.locator('.source-comparison__paper');
+  // Let the resized columns finish layout and initial scroll events before the gesture.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await papers.first().evaluate(el => {el.scrollTop=80;el.dispatchEvent(new Event('scroll'));});
   await expect.poll(() => papers.nth(1).evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
   await page.setViewportSize({width: 390, height: 844});

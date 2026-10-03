@@ -45,7 +45,7 @@ test('E01-E03/E07 editor handles Unicode, paste, composition, invalid source, mo
   await expect(page.locator('#authoring-diagnostics')).not.toContainText('raw text is still saved');
   await expect(page.getByText(/last valid draft/)).toBeVisible({timeout: 3_000});
   await page.getByRole('button', {name: 'Save working draft'}).click();
-  await expect(page.locator('.authoring-status')).toContainText('Fountain needs attention');
+  await expect(page.locator('.authoring-status')).toContainText('Saved working draft · Fountain needs attention');
   await page.reload();
   await expect(source).toHaveValue(/\[\[unfinished$/);
 

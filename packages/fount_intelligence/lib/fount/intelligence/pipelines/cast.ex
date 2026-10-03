@@ -47,7 +47,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
         Stage.new!(
           id: :resolve_candidates,
           type: :inference_targeted,
-          depends_on: [:classify_candidates],
+          depends_on: [:extract_candidates, :classify_candidates],
           handler: __MODULE__,
           config: %{
             concurrency: Keyword.get(opts, :inference_concurrency, 4)
@@ -68,15 +68,87 @@ defmodule Fount.Intelligence.Pipelines.Cast do
   # ============================================================================
 
   @doc "Extracts all character cues and structural metadata deterministically from source."
-  def extract_candidates(context, _inputs, _config) do
+  def extract_candidates(context, _inputs, config) do
     screenplay = Context.screenplay(context)
     inventory = SourceInventory.build(screenplay)
     elements_by_id = screenplay.index.by_id
 
-    candidates =
-      Enum.map(inventory.character_cues, &build_candidate(&1, screenplay, elements_by_id))
+    source = Context.admissible_text(context.source)
 
-    {:ok, %{candidates: candidates, screenplay: screenplay, total_cues: length(candidates)}}
+    candidates =
+      Enum.map(inventory.character_cues, fn cue ->
+        candidate = build_candidate(cue, screenplay, elements_by_id)
+        span = cue.content_span || cue.source_span
+
+        Map.put(
+          candidate,
+          :adjacent_action,
+          local_action(source, span.byte_start, span.byte_end - span.byte_start)
+        )
+      end)
+
+    prose =
+      if Map.get(config, :include_prose, false),
+        do: prose_candidates(screenplay, context.source),
+        else: []
+
+    {:ok,
+     %{candidates: candidates ++ prose, screenplay: screenplay, total_cues: length(candidates)}}
+  end
+
+  # Candidate names are syntax hints only; every occurrence requires a semantic decision.
+  defp prose_candidates(screenplay, source) when is_binary(source) do
+    masked_source = Context.admissible_text(source)
+
+    Enum.flat_map(Fount.Query.elements(screenplay, :action), fn elem ->
+      span = elem.content_span || elem.source_span
+
+      text =
+        binary_part(masked_source, span.byte_start, span.byte_end - span.byte_start)
+
+      scene = Fount.Query.scene_for(screenplay, elem.id)
+      scene_index = Enum.find_index(screenplay.ir.scenes, &(scene && &1.id == scene.id))
+
+      Regex.scan(
+        ~r/\b(?:(?:DR|MR|MS|MRS)\.\s+)?\p{Lu}[\p{Lu}'-]+(?:[ \t]+\p{Lu}[\p{Lu}'-]+){0,2}\b/u,
+        text,
+        return: :index
+      )
+      |> Enum.map(fn [{start, size}] ->
+        name = binary_part(text, start, size)
+        abs_start = span.byte_start + start
+
+        %{
+          id: "prose:" <> Fount.ID.hash([elem.id, to_string(start)]),
+          kind: :prose,
+          text: String.replace(name, ~r/'S$/, ""),
+          extension: nil,
+          dual: false,
+          scene_id: if(scene, do: scene.id),
+          scene_ordinal: if(scene_index, do: scene_index + 1),
+          evidence: %{
+            element_id: elem.id,
+            byte_start: abs_start,
+            byte_end: abs_start + size,
+            quote: name
+          },
+          context: [],
+          scene_heading: if(scene, do: screenplay.index.by_id[scene.heading_id].text),
+          dialogue: nil,
+          adjacent_action: local_action(masked_source, abs_start, size),
+          flagged_non_character?: false
+        }
+      end)
+    end)
+  end
+
+  defp local_action(text, start, size) do
+    before = binary_part(text, 0, start)
+    after_start = start + size
+    after_text = binary_part(text, after_start, byte_size(text) - after_start)
+
+    String.slice(before, -600, 600) <>
+      binary_part(text, start, size) <> String.slice(after_text, 0, 240)
   end
 
   defp build_candidate(cue, screenplay, elements_by_id) do
@@ -135,7 +207,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
   end
 
   defp truncate_text(""), do: nil
-  defp truncate_text(text), do: String.slice(text, 0, 500)
+  defp truncate_text(text), do: text |> Context.admissible_text() |> String.slice(0, 500)
 
   # ============================================================================
   # Stage 2: Question Packing by Scene
@@ -177,6 +249,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
                 Enum.map(chunk, fn c ->
                   %{
                     id: c.id,
+                    kind: Map.get(c, :kind, :cue),
                     text: c.text,
                     ext: c.extension,
                     scene_id: c.scene_id,
@@ -220,14 +293,27 @@ defmodule Fount.Intelligence.Pipelines.Cast do
   # ============================================================================
 
   @impl Fount.Intelligence.Pipeline.StageHandler
-  def escalated_items(_context, inputs) do
+  def escalated_items(context, inputs) do
     all_candidates = get_in(inputs, [:extract_candidates, :candidates]) || []
     classify_result = inputs[:classify_candidates] || %{}
 
-    if Enum.empty?(all_candidates) do
-      fallback_escalated_packs(classify_result)
+    items =
+      if Enum.empty?(all_candidates) do
+        fallback_escalated_packs(classify_result)
+      else
+        filter_unsettled_candidates(all_candidates, classify_result)
+      end
+
+    size = Keyword.get(context.opts, :inference_batch_size, 1) |> max(1) |> min(32)
+
+    if size == 1 do
+      items
     else
-      filter_unsettled_candidates(all_candidates, classify_result)
+      items
+      |> Enum.chunk_every(size)
+      |> Enum.map(fn batch ->
+        %{id: "cast-batch:" <> Fount.ID.hash(Enum.map_join(batch, ":", & &1.id)), items: batch}
+      end)
     end
   end
 
@@ -242,10 +328,22 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     role_dec = Map.get(cand_decisions, "role") || Map.get(cand_decisions, :role)
 
     case role_dec do
-      %{outcome: outcome} when outcome in [:act, :confident_yes, :confident_no] -> false
-      _ -> true
+      %{outcome: outcome, answer: answer} when outcome in [:act, :confident_yes, :confident_no] ->
+        choice = Map.get(answer, :choice) || Map.get(answer, "choice")
+        role = to_string(choice)
+
+        role not in ~w(speech printed direction non_person presence mentioned) or
+          (Map.get(cand, :kind) == :prose and role == "speech") or
+          physical_conflict?(role, cand_decisions["physical"])
+
+      _ ->
+        true
     end
   end
+
+  defp physical_conflict?("presence", %{outcome: :confident_no}), do: true
+  defp physical_conflict?("mentioned", %{outcome: :confident_yes}), do: true
+  defp physical_conflict?(_role, _decision), do: false
 
   defp fallback_escalated_packs(classify_result) do
     case Map.get(classify_result, :escalated) do
@@ -303,7 +401,9 @@ defmodule Fount.Intelligence.Pipelines.Cast do
         complete: coverage_complete,
         unassessed_cues:
           Enum.uniq(
-            MapSet.to_list(unresolvable_ids) ++ Enum.map(grouped.unresolved, & &1.candidate_id)
+            MapSet.to_list(unresolvable_ids) ++
+              Enum.map(grouped.unresolved, & &1.candidate_id) ++
+              Enum.map(Enum.filter(occurrences, &uncertain_occurrence?/1), & &1.element_id)
           )
       }
     }
@@ -345,13 +445,21 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     Enum.empty?(unresolved_items) and
       MapSet.size(unresolvable_ids) == 0 and
       Map.get(classify, :partial_reason) == nil and
-      Enum.all?(occurrences, fn occ ->
-        occ.presence != nil and occ.delivery != nil
-      end)
+      not Enum.any?(occurrences, &uncertain_occurrence?/1)
   end
+
+  defp uncertain_occurrence?(occ),
+    do: is_nil(occ.presence) or (occ.role == :speaker and is_nil(occ.delivery))
 
   defp index_resolved_overrides(resolved_list) do
     resolved_list
+    |> Enum.flat_map(fn
+      %{item: %{items: items}, output: %{"resolutions" => outputs}} ->
+        Enum.map(items, &%{item: &1, output: outputs[&1.id]})
+
+      item ->
+        [item]
+    end)
     |> Enum.map(fn
       %{item: %{id: id}, output: out} -> {to_string(id), out}
       %{item: %{"id" => id}, output: out} -> {to_string(id), out}
@@ -363,6 +471,10 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
   defp collect_unresolvable_ids(unresolvable_list) do
     unresolvable_list
+    |> Enum.flat_map(fn
+      %{item: %{items: items}} -> Enum.map(items, &%{item: &1})
+      item -> [item]
+    end)
     |> Enum.map(fn
       %{item: item} -> if is_map(item), do: Map.get(item, :id) || Map.get(item, "id"), else: nil
       item -> if is_map(item), do: Map.get(item, :id) || Map.get(item, "id"), else: nil
@@ -371,11 +483,17 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     |> MapSet.new()
   end
 
+  defp character_group(candidate) do
+    name = Map.get(candidate, :text) || Map.get(candidate, "text")
+    generic? = name in ~w(GUARD COP NURSE MAN WOMAN CLERK TECHNICIAN ORDERLY WAITER DRIVER WORKER)
+    {name, if(generic?, do: name <> ":" <> candidate.id, else: name)}
+  end
+
   defp build_canonical_characters(character_cues) do
     character_cues
-    |> Enum.group_by(fn c -> Map.get(c, :text) || Map.get(c, "text") end)
-    |> Enum.map(fn {name, occurrences} ->
-      entity_id = "entity:character:" <> Fount.ID.hash(name)
+    |> Enum.group_by(&character_group/1)
+    |> Enum.map(fn {{name, identity_key}, occurrences} ->
+      entity_id = "entity:character:" <> Fount.ID.hash(identity_key)
       first_occ = hd(occurrences)
 
       occ_ids =
@@ -390,7 +508,9 @@ defmodule Fount.Intelligence.Pipelines.Cast do
         occurrence_count: length(occurrences),
         occurrence_ids: occ_ids,
         evidence: Map.get(first_occ, :evidence),
-        aliases: []
+        aliases: [],
+        identity_context:
+          Map.take(first_occ, [:dialogue, :adjacent_action, :scene_heading, :scene_ordinal])
       }
     end)
     |> Enum.sort_by(& &1.occurrence_count, :desc)
@@ -402,14 +522,18 @@ defmodule Fount.Intelligence.Pipelines.Cast do
          decisions_map,
          resolved_by_id
        ) do
-    entity_id_by_name = Map.new(canonical_characters, &{&1.display_name, &1.entity_id})
+    entity_id_by_cue =
+      Map.new(character_cues, fn c ->
+        {_name, identity_key} = character_group(c)
+        {c.id, "entity:character:" <> Fount.ID.hash(identity_key)}
+      end)
+
+    _ = canonical_characters
 
     Enum.map(character_cues, fn c ->
-      c_text = Map.get(c, :text) || Map.get(c, "text") || ""
-
       build_single_occurrence(
         c,
-        Map.get(entity_id_by_name, c_text),
+        Map.get(entity_id_by_cue, c.id),
         decisions_map,
         resolved_by_id
       )
@@ -422,14 +546,18 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     override = Map.get(resolved_by_id, c_id, %{})
     ext = Map.get(c, :extension) || ""
     presence = resolve_presence(cand_decisions, ext, override)
-    delivery = resolve_delivery(cand_decisions, ext, override, presence)
+
+    delivery =
+      if Map.get(c, :kind) == :prose,
+        do: nil,
+        else: resolve_delivery(cand_decisions, ext, override, presence)
 
     %{
       occurrence_id: "#{entity_id}:occ:#{c_id}",
       entity_id: entity_id,
       element_id: c_id,
       character_name: Map.get(c, :text) || Map.get(c, "text") || "",
-      role: :speaker,
+      role: occurrence_role(c, cand_decisions, override),
       presence: presence,
       delivery: delivery,
       scene_id: Map.get(c, :scene_id),
@@ -439,6 +567,13 @@ defmodule Fount.Intelligence.Pipelines.Cast do
       dual: Map.get(c, :dual)
     }
   end
+
+  defp occurrence_role(%{kind: :prose}, decisions, override) do
+    choice = override["role"] || get_in(decisions, ["role", :answer, :choice])
+    if choice in [:presence, "presence"], do: :physical_presence, else: :mentioned
+  end
+
+  defp occurrence_role(_candidate, _decisions, _override), do: :speaker
 
   defp resolve_presence(cand_decisions, ext, override) do
     case extract_override_presence(override) do
@@ -466,9 +601,17 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     cond do
       affirmative_physical?(physical_dec) -> true
       match?(%{outcome: :confident_no}, physical_dec) -> false
-      low_physical_confidence?(physical_dec) -> false
       is_os_or_vo -> false
+      get_in(cand_decisions, ["role", :outcome]) == :act -> role_presence(cand_decisions)
       true -> nil
+    end
+  end
+
+  defp role_presence(decisions) do
+    case get_in(decisions, ["role", :answer, :choice]) do
+      role when role in ["presence", :presence] -> true
+      role when role in ["mentioned", :mentioned] -> false
+      _ -> nil
     end
   end
 
@@ -484,11 +627,6 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     do: true
 
   defp affirmative_physical?(_), do: false
-
-  defp low_physical_confidence?(%{answer: %{noul: noul}}) when is_number(noul) and noul <= 0.2,
-    do: true
-
-  defp low_physical_confidence?(_), do: false
 
   defp resolve_delivery(cand_decisions, ext, override, presence) do
     case normalize_override_delivery(override) do
@@ -526,12 +664,10 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
   defp resolve_decision_delivery(_dec, ext, presence), do: fallback_delivery(ext, presence)
 
-  defp fallback_delivery(ext, presence) do
+  defp fallback_delivery(ext, _presence) do
     cond do
       String.contains?(ext, "O.S.") -> :off_screen
       String.contains?(ext, "V.O.") -> :voice_over
-      presence == true -> :direct
-      presence == false -> :off_screen
       true -> nil
     end
   end
@@ -544,7 +680,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
       %{
         entity_id: doc_entity_id,
-        element_id: c_id,
+        element_id: get_in(c, [:evidence, :element_id]) || c_id,
         text: c_text,
         role: :printed_text,
         scene_id: Map.get(c, :scene_id),
@@ -577,11 +713,13 @@ defmodule Fount.Intelligence.Pipelines.Cast do
   defp disposition_from_override(%{"role" => role}) when role in ["printed", :printed],
     do: :printed_text
 
-  defp disposition_from_override(%{"role" => role}) when role in ["direction", :direction],
-    do: :direction
+  defp disposition_from_override(%{"role" => role})
+       when role in ["direction", :direction, "non_person", :non_person],
+       do: :direction
 
-  defp disposition_from_override(%{"role" => role}) when role in ["speech", :speech],
-    do: :speaker
+  defp disposition_from_override(%{"role" => role})
+       when role in ["speech", :speech, "presence", :presence, "mentioned", :mentioned],
+       do: :speaker
 
   defp disposition_from_override(%{"role" => role}) when role in ["ambiguous", :ambiguous],
     do: {:unresolved, :ambiguous_role}
@@ -593,8 +731,9 @@ defmodule Fount.Intelligence.Pipelines.Cast do
   defp disposition_from_override(%{role: role}) when role in [:printed, "printed"],
     do: :printed_text
 
-  defp disposition_from_override(%{role: role}) when role in [:direction, "direction"],
-    do: :direction
+  defp disposition_from_override(%{role: role})
+       when role in [:direction, "direction", :non_person, "non_person"],
+       do: :direction
 
   defp disposition_from_override(%{role: role}) when role in [:speech, "speech"],
     do: :speaker
@@ -609,15 +748,19 @@ defmodule Fount.Intelligence.Pipelines.Cast do
        do: :printed_text
 
   defp disposition_from_decision(%{outcome: :act, answer: %{choice: c}}, _candidate)
-       when c in [:direction, "direction"],
+       when c in [:direction, "direction", :non_person, "non_person"],
        do: :direction
 
-  defp disposition_from_decision(%{outcome: :act, answer: %{choice: c}}, _candidate)
+  defp disposition_from_decision(%{outcome: :act, answer: %{choice: c}}, %{kind: :prose})
        when c in [:speech, "speech"],
+       do: {:unresolved, :prose_is_not_dialogue}
+
+  defp disposition_from_decision(%{outcome: :act, answer: %{choice: c}}, _candidate)
+       when c in [:speech, "speech", :presence, "presence", :mentioned, "mentioned"],
        do: :speaker
 
   defp disposition_from_decision(%{outcome: :confident_yes, answer: %{choice: c}}, _candidate)
-       when c in [:speech, "speech"],
+       when c in [:speech, "speech", :presence, "presence", :mentioned, "mentioned"],
        do: :speaker
 
   defp disposition_from_decision(%{outcome: :ambiguous}, _candidate),
@@ -626,14 +769,6 @@ defmodule Fount.Intelligence.Pipelines.Cast do
   defp disposition_from_decision(%{outcome: outcome}, _candidate)
        when outcome in [:review, :escalate],
        do: {:unresolved, :unresolved_role_decision}
-
-  defp disposition_from_decision(%{answer: %{choice: c}}, _candidate)
-       when c in [:printed, "printed"],
-       do: :printed_text
-
-  defp disposition_from_decision(%{answer: %{choice: c}}, _candidate)
-       when c in [:speech, "speech"],
-       do: :speaker
 
   defp disposition_from_decision(nil, _candidate), do: {:unresolved, :unassessed_candidate}
   defp disposition_from_decision(_, _candidate), do: {:unresolved, :missing_decision}

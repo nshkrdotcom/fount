@@ -557,6 +557,10 @@ defmodule Fount.Intelligence.ImportAssessment do
     with {:ok, binding} <- source_descriptor(screenplay),
          true <-
            binding["visible_source"] == source or {:error, :semantic_source_binding_mismatch},
+         true <-
+           Map.take(result, ~w(source_sha256 render_sha256 source_basis source_artifact_id)) ==
+             Map.take(binding, ~w(source_sha256 render_sha256 source_basis source_artifact_id)) or
+             {:error, :semantic_source_binding_mismatch},
          {:ok, plan} <- plan_source(source, metadata_ranges: binding["metadata_ranges"]),
          true <-
            byte_size(Jason.encode!(result)) <= @default_limits["max_assembled_bytes"] or

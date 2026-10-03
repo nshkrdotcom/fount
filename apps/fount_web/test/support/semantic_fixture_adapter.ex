@@ -22,8 +22,41 @@ defmodule FountWeb.SemanticFixtureAdapter do
       if recipient = Keyword.get(client.adapter_opts, :capture_to),
         do: send(recipient, {:semantic_fixture_observation, state})
 
-      fixture_observe(state)
+      fixture_observe(state) |> fixture_observe_options(state, client.adapter_opts)
     end
+  end
+
+  defp fixture_observe_options({:ok, %{candidate_decisions: decisions} = response}, state, opts) do
+    uncertain? =
+      Keyword.get(opts, :json_text, false) or Keyword.has_key?(opts, :returned_model) or
+        Keyword.get(opts, :invalid_reconciliation, false)
+
+    miss_person? = Keyword.get(opts, :miss_person_first_pass, false)
+    omit? = Keyword.get(opts, :omit_payload, false)
+
+    decisions =
+      Enum.reduce(Enum.with_index(state.candidates), decisions, fn {c, index}, acc ->
+        if (uncertain? and index == 0) or (miss_person? and c.text == "EVELYN") or
+             omit?,
+           do: put_in(acc, [to_string(c.id), "role"], fixture_choice("ambiguous")),
+           else: acc
+      end)
+
+    {:ok, %{response | candidate_decisions: decisions}}
+  end
+
+  defp fixture_observe_options({:ok, response}, _state, opts) do
+    if Keyword.get(opts, :unresolved_identity, false),
+      do:
+        {:ok,
+         %{
+           response
+           | answers: %{
+               "relationship" => fixture_choice("ambiguous"),
+               "same_person" => %{noul: 0.5}
+             }
+         }},
+      else: {:ok, response}
   end
 
   defp fixture_observe(%{candidates: candidates}) do
@@ -36,11 +69,10 @@ defmodule FountWeb.SemanticFixtureAdapter do
 
   defp fixture_observe(state) do
     relation =
-      case state[:relationship_hypothesis] do
-        :identical -> "identical"
-        :temporal_version -> "temporal_version"
-        :family_relative -> "family_relative"
-        _ -> "distinct_different"
+      cond do
+        state[:generic_repeat] -> "distinct_different"
+        state[:explicit_alias] -> "identical"
+        true -> fixture_relationship(state)
       end
 
     {:ok,
@@ -53,20 +85,49 @@ defmodule FountWeb.SemanticFixtureAdapter do
      }}
   end
 
+  defp fixture_relationship(state) do
+    case state[:relationship_hypothesis] do
+      :identical -> "identical"
+      :temporal_version -> "temporal_version"
+      :family_relative -> "family_relative"
+      _ -> "distinct_different"
+    end
+  end
+
   defp fixture_candidate(c) do
     text = c[:text] || ""
     ext = c[:ext] || ""
-    printed = String.contains?(text, ":") or byte_size(text) > 35
-    role = if printed, do: "printed", else: "speech"
+
+    printed =
+      String.contains?(text, ":") or String.contains?(text, " / ") or byte_size(text) > 35 or
+        Enum.any?(["WORK ORDER", "CHYRON", "INSERT", "TITLE"], &String.starts_with?(text, &1))
+
+    role = fixture_role(c, printed)
     delivery = fixture_delivery(ext)
 
     {to_string(c.id),
      %{
        "role" => fixture_choice(role),
-       "physical" => %{noul: if(printed or delivery != "direct", do: 0.01, else: 0.99)},
+       "physical" => %{noul: if(role == "presence", do: 0.99, else: 0.01)},
        "delivery" => fixture_choice(delivery)
      }}
   end
+
+  defp fixture_role(%{kind: :prose} = c, _printed) do
+    cond do
+      c.text == "EVELYN" and String.contains?(c.adjacent_action || "", "EVELYN enters") ->
+        "presence"
+
+      c.text in ["MIRA VALE", "DR. MIRA VALE", "EVELYN"] ->
+        "mentioned"
+
+      true ->
+        "direction"
+    end
+  end
+
+  defp fixture_role(_c, true), do: "printed"
+  defp fixture_role(_c, false), do: "speech"
 
   defp fixture_delivery(ext) do
     cond do
@@ -101,6 +162,22 @@ defmodule FountWeb.SemanticFixtureAdapter do
         |> String.split("\nReturn exactly one JSON object conforming to this schema:\n")
         |> hd()
       )
+
+    object =
+      if Map.has_key?(object, "role") do
+        cond do
+          Keyword.get(client.adapter_opts, :invalid_reconciliation, false) ->
+            %{"role" => "forged"}
+
+          Keyword.get(client.adapter_opts, :omit_payload, false) ->
+            Map.put(object, "role", "ambiguous")
+
+          true ->
+            object
+        end
+      else
+        object
+      end
 
     object =
       object
@@ -209,6 +286,23 @@ defmodule FountWeb.SemanticFixtureAdapter do
   end
 
   defp maybe_omit_payload(object, _opts), do: object
+
+  defp fixture_object("You are an expert screenplay script analyst." <> _ = prompt) do
+    [_, name] = Regex.run(~r/Cue Name: ([^\n]+)/, prompt)
+    [_, ext] = Regex.run(~r/Extension:([^\n]*)/, prompt)
+
+    role =
+      if String.contains?(prompt, "EVELYN enters") and name == "EVELYN",
+        do: "presence",
+        else: "speech"
+
+    %{
+      "role" => role,
+      "presence" => role == "presence",
+      "delivery" => fixture_delivery(ext),
+      "confidence" => 0.99
+    }
+  end
 
   defp fixture_object(
          "Fount semantic import extraction. Return only the requested structured object.\n" <>

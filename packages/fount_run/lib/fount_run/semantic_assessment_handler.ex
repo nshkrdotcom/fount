@@ -3,11 +3,11 @@ defmodule FountRun.SemanticAssessmentHandler do
   @behaviour FountRun.StageHandler
 
   alias Fount.Persistence, as: CorePersistence
+  alias Fount.Writing.CanonicalJSON
   alias FountRun.{DispatchHook, ExecutionStore, Persistence, PipelineRequest}
   alias FountWorkshop.SemanticAssessment
-  alias FountWorkshop.Writing.Budget
 
-  @stages ~w(semantic_intake semantic_execute semantic_plan semantic_extract semantic_reconcile semantic_validate semantic_persist)
+  @stages ~w(semantic_intake semantic_execute semantic_persist)
 
   @impl true
   def execute(%{"stage" => stage} = claim, opts) when stage in @stages do
@@ -80,7 +80,7 @@ defmodule FountRun.SemanticAssessmentHandler do
     repo = Keyword.fetch!(opts, :repo)
     request = envelope["semantic_request"]
     source = envelope["semantic_runtime"]["source"]
-    hook = DispatchHook.new(repo, claim, opts)
+    hook = DispatchHook.new(repo, claim, Keyword.put(opts, :audit_validation, true))
 
     with {:ok, screenplay} <-
            CorePersistence.load_revision(repo, request["screenplay_id"], request["revision_id"]),
@@ -89,12 +89,22 @@ defmodule FountRun.SemanticAssessmentHandler do
            SemanticAssessment.run(source["visible_source"],
              screenplay: screenplay,
              run_id: claim["run_id"],
+             concurrency: Keyword.get(opts, :semantic_concurrency, 4),
+             identity_concurrency: Keyword.get(opts, :semantic_concurrency, 4),
+             inference_batch_size:
+               Keyword.get(
+                 opts,
+                 :semantic_inference_batch_size,
+                 if(is_function(Keyword.get(opts, :observe), 2), do: 1, else: 8)
+               ),
+             inference_concurrency: min(Keyword.get(opts, :semantic_concurrency, 4), 4),
              services: %{
                observe: Keyword.get(opts, :observe),
                inference: SemanticAssessment.pipeline_inference(client, hook, opts)
              },
              metadata: prompt_binding(request, source),
              dispatch_hook: hook,
+             fault_injector: Keyword.get(opts, :fault_injector),
              cancellation: Keyword.get(opts, :cancellation)
            ),
          :ok <-
@@ -117,135 +127,6 @@ defmodule FountRun.SemanticAssessmentHandler do
       {:ok,
        %{
          "status" => "semantic_pipeline_validated",
-         "scheduled_step_id" => next["id"],
-         "changes_canon" => false,
-         "next_stage" => "semantic_persist"
-       }}
-    end
-  end
-
-  defp execute_stage("semantic_plan", claim, envelope, opts) do
-    repo = Keyword.fetch!(opts, :repo)
-    source = get_in(envelope, ["semantic_runtime", "source", "visible_source"])
-
-    with true <- is_binary(source) or {:error, :semantic_source_missing},
-         {:ok, plan} <-
-           SemanticAssessment.plan_source(source,
-             limits: envelope["semantic_request"]["limits"] || %{},
-             scene_starts: get_in(envelope, ["semantic_runtime", "source", "scene_starts"]) || [],
-             literal_elements:
-               get_in(envelope, ["semantic_runtime", "source", "literal_elements"]) || [],
-             metadata_ranges:
-               get_in(envelope, ["semantic_runtime", "source", "metadata_ranges"]) || []
-           ),
-         :ok <- validate_inference_ceiling(envelope["semantic_request"], plan),
-         runtime <-
-           Map.merge(envelope["semantic_runtime"] || %{}, %{
-             "plan" => plan,
-             "extract_index" => 0,
-             "chunk_results" => [],
-             "usage_trace" => []
-           }),
-         :ok <-
-           store_action(opts, :progress, %{
-             "assessment_id" => envelope["semantic_request"]["assessment_id"],
-             "coverage" => progress_coverage(plan, 0)
-           }),
-         {:ok, next} <-
-           schedule(
-             repo,
-             claim,
-             "semantic_extract",
-             Map.put(envelope, "semantic_runtime", runtime),
-             opts,
-             "0"
-           ) do
-      {:ok,
-       %{
-         "status" => "semantic_chunks_planned",
-         "chunk_count" => plan["chunk_count"],
-         "source_bytes" => plan["source_bytes"],
-         "scheduled_step_id" => next["id"],
-         "changes_canon" => false,
-         "next_stage" => "semantic_extract"
-       }}
-    else
-      {:error, _} = error -> error
-    end
-  end
-
-  defp execute_stage("semantic_extract", claim, envelope, opts) do
-    repo = Keyword.fetch!(opts, :repo)
-    runtime = envelope["semantic_runtime"] || %{}
-    plan = runtime["plan"] || %{}
-    index = runtime["extract_index"] || 0
-    chunks = plan["chunks"] || []
-
-    case Enum.at(chunks, index) do
-      nil ->
-        schedule_reconcile(repo, claim, envelope, runtime, opts)
-
-      chunk ->
-        extract_chunk(repo, claim, envelope, runtime, {plan, index, chunks, chunk}, opts)
-    end
-  end
-
-  defp execute_stage("semantic_reconcile", claim, envelope, opts) do
-    repo = Keyword.fetch!(opts, :repo)
-    runtime = envelope["semantic_runtime"] || %{}
-    results = runtime["chunk_results"] || []
-
-    with {:ok, client} <- inference(opts),
-         {:ok, completion_opts} <- completion_opts(repo, claim, opts) do
-      reconcile_result(
-        normalize_reconciliation(
-          SemanticAssessment.reconcile(
-            client,
-            results,
-            Keyword.merge(completion_opts,
-              plan: runtime["plan"],
-              binding: prompt_binding(envelope["semantic_request"], runtime["source"])
-            )
-          )
-        ),
-        repo,
-        claim,
-        envelope,
-        runtime,
-        opts
-      )
-    end
-  end
-
-  defp execute_stage("semantic_validate", claim, envelope, opts) do
-    repo = Keyword.fetch!(opts, :repo)
-    runtime = envelope["semantic_runtime"] || %{}
-    request = envelope["semantic_request"]
-    binding = prompt_binding(request, runtime["source"] || %{})
-
-    with {:ok, aggregate} <-
-           SemanticAssessment.assemble(
-             runtime["chunk_results"] || [],
-             runtime["reconciliation"],
-             binding,
-             limits: request["limits"] || %{},
-             plan: runtime["plan"],
-             expected_chunk_count: get_in(runtime, ["plan", "chunk_count"]) || 0
-           ),
-         runtime <- Map.put(runtime, "aggregate", aggregate),
-         {:ok, next} <-
-           schedule(
-             repo,
-             claim,
-             "semantic_persist",
-             Map.put(envelope, "semantic_runtime", runtime),
-             opts
-           ) do
-      {:ok,
-       %{
-         "status" => "semantic_result_validated",
-         "entities" => length(aggregate["entities"]),
-         "occurrences" => length(aggregate["occurrences"]),
          "scheduled_step_id" => next["id"],
          "changes_canon" => false,
          "next_stage" => "semantic_persist"
@@ -298,15 +179,7 @@ defmodule FountRun.SemanticAssessmentHandler do
        ) do
     request = envelope["semantic_request"]
 
-    with :ok <- enforce_policy(request),
-         {:ok, screenplay} <-
-           CorePersistence.load_revision(
-             Keyword.fetch!(opts, :repo),
-             request["screenplay_id"],
-             request["revision_id"]
-           ),
-         {:ok, source} <- SemanticAssessment.source_descriptor(screenplay),
-         :ok <- source_binding(request, source),
+    with {:ok, screenplay, source} <- verified_source(claim, request, opts),
          true <- runtime["source"] == source or {:error, :semantic_checkpoint_source_mismatch},
          :ok <-
            ExecutionStore.domain_guard(
@@ -315,23 +188,32 @@ defmodule FountRun.SemanticAssessmentHandler do
              :semantic,
              request["assessment_id"]
            ) do
-      case runtime["aggregate"] do
-        nil ->
-          :ok
-
-        aggregate ->
-          SemanticAssessment.validate_pipeline_result(
-            aggregate,
-            source["visible_source"],
-            screenplay
-          )
-      end
+      verify_aggregate(runtime["aggregate"], request, source, screenplay)
     end
   end
 
-  defp verify_checkpoint(claim, envelope, opts) do
+  defp verify_checkpoint(%{"stage" => "semantic_intake"} = claim, envelope, opts) do
+    with {:ok, _screenplay, _source} <- verified_source(claim, envelope["semantic_request"], opts),
+         do: :ok
+  end
+
+  defp verify_checkpoint(_claim, _envelope, _opts), do: {:error, :unsupported_semantic_runtime}
+
+  defp verify_aggregate(nil, _request, _source, _screenplay), do: :ok
+
+  defp verify_aggregate(aggregate, request, source, screenplay) do
+    keys =
+      ~w(project_id screenplay_id revision_id source_sha256 render_sha256 source_basis source_artifact_id)
+
+    with true <-
+           Map.take(aggregate, keys) == Map.take(request, keys) or
+             {:error, :semantic_checkpoint_source_mismatch} do
+      SemanticAssessment.validate_pipeline_result(aggregate, source["visible_source"], screenplay)
+    end
+  end
+
+  defp verified_source(claim, request, opts) do
     repo = Keyword.fetch!(opts, :repo)
-    request = envelope["semantic_request"]
     context = Keyword.fetch!(opts, :actor_context)
 
     with :ok <- enforce_policy(request),
@@ -342,170 +224,15 @@ defmodule FountRun.SemanticAssessmentHandler do
          true <-
            request["screenplay_id"] == run["screenplay_id"] or
              {:error, :semantic_screenplay_binding_mismatch},
+         true <-
+           CanonicalJSON.hash(Map.delete(request, "assessment_id")) ==
+             get_in(run, ["plan", "operation_parameters", "request_fingerprint"]) or
+             {:error, :semantic_request_binding_mismatch},
          {:ok, screenplay} <-
            CorePersistence.load_revision(repo, run["screenplay_id"], request["revision_id"]),
          {:ok, source} <- SemanticAssessment.source_descriptor(screenplay),
          :ok <- source_binding(request, source) do
-      verify_runtime_source(envelope["semantic_runtime"], request, source)
-    end
-  end
-
-  defp verify_runtime_source(nil, _request, _source), do: :ok
-
-  defp verify_runtime_source(runtime, request, source) do
-    with true <- runtime["source"] == source or {:error, :semantic_checkpoint_source_mismatch},
-         {:ok, plan} <-
-           SemanticAssessment.plan_source(source["visible_source"],
-             limits: request["limits"],
-             scene_starts: source["scene_starts"],
-             literal_elements: source["literal_elements"] || [],
-             metadata_ranges: source["metadata_ranges"]
-           ),
-         true <- runtime["plan"] in [nil, plan] or {:error, :semantic_checkpoint_plan_mismatch},
-         :ok <- SemanticAssessment.validate_checkpoint(runtime, prompt_binding(request, source)) do
-      verify_checkpoint_aggregate(runtime, request, source)
-    end
-  end
-
-  defp verify_checkpoint_aggregate(%{"aggregate" => aggregate} = runtime, request, source) do
-    with {:ok, expected} <-
-           SemanticAssessment.assemble(
-             runtime["chunk_results"],
-             runtime["reconciliation"],
-             prompt_binding(request, source),
-             limits: request["limits"],
-             plan: runtime["plan"],
-             expected_chunk_count: runtime["plan"]["chunk_count"]
-           ),
-         true <- aggregate == expected or {:error, :semantic_checkpoint_aggregate_mismatch} do
-      :ok
-    end
-  end
-
-  defp verify_checkpoint_aggregate(_runtime, _request, _source), do: :ok
-
-  defp extraction_next_stage(index, chunks) do
-    if index + 1 < length(chunks), do: "semantic_extract", else: "semantic_reconcile"
-  end
-
-  defp extract_chunk(repo, claim, envelope, runtime, {plan, index, chunks, chunk}, opts) do
-    with {:ok, client} <- inference(opts),
-         {:ok, completion_opts} <- completion_opts(repo, claim, opts),
-         binding <- prompt_binding(envelope["semantic_request"], runtime["source"] || %{}),
-         result <- SemanticAssessment.extract(client, chunk, binding, completion_opts),
-         {:ok, object, trace} <- normalize_completion(result),
-         :ok <- validate_returned_models(trace),
-         runtime <-
-           runtime
-           |> Map.put("extract_index", index + 1)
-           |> Map.update("chunk_results", [object], &(&1 ++ [object]))
-           |> Map.update("usage_trace", trace, &(&1 ++ trace)),
-         :ok <-
-           store_action(opts, :progress, %{
-             "assessment_id" => envelope["semantic_request"]["assessment_id"],
-             "coverage" => progress_coverage(plan, index + 1)
-           }),
-         next_stage <- extraction_next_stage(index, chunks),
-         {:ok, next} <-
-           schedule(
-             repo,
-             claim,
-             next_stage,
-             Map.put(envelope, "semantic_runtime", runtime),
-             opts,
-             Integer.to_string(index + 1)
-           ) do
-      {:ok,
-       %{
-         "status" => "semantic_chunk_extracted",
-         "chunk_id" => chunk["chunk_id"],
-         "completed_chunks" => index + 1,
-         "chunk_count" => length(chunks),
-         "scheduled_step_id" => next["id"],
-         "changes_canon" => false,
-         "next_stage" => next_stage
-       }}
-    end
-  end
-
-  defp reconcile_result({:ok, reconciliation, trace}, repo, claim, envelope, runtime, opts) do
-    with :ok <- validate_returned_models(trace) do
-      runtime =
-        runtime
-        |> Map.put("reconciliation", reconciliation)
-        |> Map.update("usage_trace", trace, &(&1 ++ trace))
-
-      with {:ok, next} <-
-             schedule(
-               repo,
-               claim,
-               "semantic_validate",
-               Map.put(envelope, "semantic_runtime", runtime),
-               opts
-             ) do
-        {:ok,
-         %{
-           "status" => "semantic_reconciled",
-           "scheduled_step_id" => next["id"],
-           "changes_canon" => false,
-           "next_stage" => "semantic_validate"
-         }}
-      end
-    end
-  end
-
-  defp reconcile_result({:partial, reason, bytes}, repo, claim, envelope, runtime, opts) do
-    runtime =
-      runtime
-      |> Map.put("reconciliation", %{
-        "groups" => [],
-        "unresolved" => [
-          %{
-            "members" => [],
-            "reason" => "unsupported_scope",
-            "explanation" =>
-              "Cross-chunk reconciliation was omitted because the validated entity index exceeded the configured context limit (#{bytes} bytes)."
-          }
-        ]
-      })
-      |> Map.put("partial_reason", to_string(reason))
-
-    with {:ok, next} <-
-           schedule(
-             repo,
-             claim,
-             "semantic_validate",
-             Map.put(envelope, "semantic_runtime", runtime),
-             opts
-           ) do
-      {:ok,
-       %{
-         "status" => "semantic_reconciliation_partial",
-         "scheduled_step_id" => next["id"],
-         "changes_canon" => false,
-         "next_stage" => "semantic_validate"
-       }}
-    end
-  end
-
-  defp reconcile_result({:error, _} = error, _repo, _claim, _envelope, _runtime, _opts), do: error
-
-  defp schedule_reconcile(repo, claim, envelope, runtime, opts) do
-    with {:ok, next} <-
-           schedule(
-             repo,
-             claim,
-             "semantic_reconcile",
-             Map.put(envelope, "semantic_runtime", runtime),
-             opts
-           ) do
-      {:ok,
-       %{
-         "status" => "semantic_extraction_complete",
-         "scheduled_step_id" => next["id"],
-         "changes_canon" => false,
-         "next_stage" => "semantic_reconcile"
-       }}
+      {:ok, screenplay, source}
     end
   end
 
@@ -529,31 +256,6 @@ defmodule FountRun.SemanticAssessmentHandler do
       context
     )
   end
-
-  defp completion_opts(repo, claim, opts) do
-    with {:ok, limits} <- ExecutionStore.remaining_limits(repo, claim) do
-      budget = Budget.new(max_inference_calls: limits.max_inference_calls)
-
-      {:ok,
-       [
-         budget: budget,
-         decode_repairs: min(limits.decode_repairs, 1),
-         transient_retries: limits.transient_retries,
-         dispatch_hook: DispatchHook.new(repo, claim, Keyword.put(opts, :audit_validation, true)),
-         reserved_cost_microunits: Keyword.get(opts, :reserved_cost_microunits),
-         currency: Keyword.get(opts, :currency)
-       ]}
-    end
-  end
-
-  defp normalize_reconciliation({:error, reason, _trace}), do: {:error, reason}
-  defp normalize_reconciliation(result), do: result
-
-  defp normalize_completion({:ok, object, trace}) when is_map(object) and is_list(trace),
-    do: {:ok, object, trace}
-
-  defp normalize_completion({:error, reason, _trace}), do: {:error, reason}
-  defp normalize_completion(_), do: {:error, :invalid_semantic_completion}
 
   defp inference(opts) do
     case Keyword.fetch(opts, :inference) do
@@ -649,46 +351,8 @@ defmodule FountRun.SemanticAssessmentHandler do
   defp valid_provider_policy?(%{"service_key" => "codex", "provider_family" => "codex"}), do: true
   defp valid_provider_policy?(_), do: false
 
-  defp validate_inference_ceiling(request, plan) do
-    configured = get_in(request, ["limits", "max_inference_calls"])
-    ceiling = 4 * (plan["chunk_count"] || 0) + 2
-
-    if is_integer(configured) and configured > 0 and configured <= ceiling,
-      do: :ok,
-      else: {:error, :semantic_inference_call_limit_invalid}
-  end
-
-  defp validate_returned_models(trace) when is_list(trace) do
-    models = Enum.map(trace, &(&1["model"] || &1[:model]))
-
-    cond do
-      trace == [] or Enum.any?(models, &is_nil/1) ->
-        {:error, :semantic_returned_model_missing}
-
-      mismatch = Enum.find(models, &(&1 != SemanticAssessment.model())) ->
-        {:error, {:semantic_returned_model_mismatch, mismatch}}
-
-      true ->
-        :ok
-    end
-  end
-
   defp returned_model(trace) do
     trace |> Enum.reverse() |> Enum.find_value(& &1["model"])
-  end
-
-  defp progress_coverage(plan, completed) do
-    chunks = plan["chunks"] || []
-    completed = min(max(completed, 0), length(chunks))
-    processed = Enum.take(chunks, completed)
-
-    %{
-      "chunk_count" => length(chunks),
-      "completed_chunks" => completed,
-      "source_bytes" => plan["source_bytes"] || 0,
-      "processed_bytes" => Enum.reduce(processed, 0, &((&1["payload_bytes"] || 0) + &2)),
-      "complete" => completed == length(chunks)
-    }
   end
 
   defp safe_reason(reason) when is_atom(reason), do: Atom.to_string(reason)

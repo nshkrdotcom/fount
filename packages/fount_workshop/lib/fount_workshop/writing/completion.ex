@@ -465,7 +465,10 @@ defmodule FountWorkshop.Writing.Completion do
   end
 
   defp json_value(value) when is_list(value), do: Enum.map(value, &json_value/1)
-  defp json_value(value) when is_atom(value) and not is_nil(value), do: Atom.to_string(value)
+
+  defp json_value(value) when is_atom(value) and value not in [nil, true, false],
+    do: Atom.to_string(value)
+
   defp json_value(value), do: value
 
   defp uncertain_provider_outcome?(%Inference.Error{} = error, opts),

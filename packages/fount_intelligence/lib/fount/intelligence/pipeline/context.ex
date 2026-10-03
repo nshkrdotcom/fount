@@ -50,7 +50,15 @@ defmodule Fount.Intelligence.Pipeline.Context do
   @doc "Returns the caller's selected screenplay, or parses source for standalone execution."
   def screenplay(%__MODULE__{} = context) do
     Keyword.get(context.opts, :screenplay) ||
+      get_in(context.artifacts, [:extract_candidates, Access.key(:data, %{}), :screenplay]) ||
       Fount.Screenplay.from_document(Fount.parse!(context.source), cast_resolution: :manual)
+  end
+
+  @doc "Masks inadmissible inline notes and boneyards without shifting source byte offsets."
+  def admissible_text(text) when is_binary(text) do
+    Regex.replace(~r/\[\[.*?\]\]|\/\*.*?\*\//s, text, fn hidden ->
+      :binary.copy(" ", byte_size(hidden))
+    end)
   end
 
   @doc "Stores a stage artifact in context."

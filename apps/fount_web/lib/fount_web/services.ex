@@ -175,11 +175,13 @@ defmodule FountWeb.Services do
 
   defp semantic_preflight(config, cli_path) do
     case observe_config() do
-      {:ok, :system_one, _} ->
-        FountWorkshop.SemanticAssessment.preflight(
-          cli_path: cli_path,
-          auth_asserted: Keyword.get(config, :auth_asserted, false)
-        )
+      {:ok, :system_one, observe_opts} ->
+        with {:ok, _provider} <- system_one_provider(observe_opts) do
+          FountWorkshop.SemanticAssessment.preflight(
+            cli_path: cli_path,
+            auth_asserted: Keyword.get(config, :auth_asserted, false)
+          )
+        end
 
       _ ->
         {:error, :semantic_system_one_not_configured}
@@ -251,11 +253,27 @@ defmodule FountWeb.Services do
          inference: client,
          observe: observe,
          semantic_store: callback,
+         semantic_concurrency: semantic_concurrency(),
+         semantic_inference_batch_size: semantic_inference_batch_size(),
          lease_ms: 15_000,
          heartbeat_ms: 5_000,
          artifact_root: Application.fetch_env!(:fount_web, :artifact_root)
        ]}
     end
+  end
+
+  defp semantic_inference_batch_size do
+    {:ok, mode, config} = semantic_assessment_config()
+    requested = Keyword.get(config, :inference_batch_size, 8)
+    size = if is_integer(requested) and requested > 0, do: min(requested, 32), else: 8
+    if mode == :deterministic_fixture, do: 1, else: size
+  end
+
+  defp semantic_concurrency do
+    {:ok, _mode, config} = semantic_assessment_config()
+    requested = Keyword.get(config, :concurrency, 4)
+    pool_limit = max(1, div(Keyword.get(Fount.Repo.config(), :pool_size, 10), 2))
+    if is_integer(requested) and requested > 0, do: min(requested, pool_limit), else: 1
   end
 
   defp assessment_observe(client) do
@@ -302,11 +320,15 @@ defmodule FountWeb.Services do
     end
   end
 
-  defp valid_fixture_factory?({module, function, args})
-       when is_atom(module) and is_atom(function) and is_list(args),
-       do: true
+  defp valid_fixture_factory?(factory) do
+    case fixture_client(factory) do
+      {:ok, %{adapter: adapter}} ->
+        Code.ensure_loaded?(adapter) and function_exported?(adapter, :pipeline_observe, 1)
 
-  defp valid_fixture_factory?(_), do: false
+      _ ->
+        false
+    end
+  end
 
   defp fixture_client({module, function, args})
        when is_atom(module) and is_atom(function) and is_list(args) do

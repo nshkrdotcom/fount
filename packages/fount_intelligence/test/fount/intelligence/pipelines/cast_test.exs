@@ -59,7 +59,12 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
                 }
               end
 
-            {c.id, %{"role" => role}}
+            {c.id,
+             %{
+               "role" => role,
+               "physical" => %{noul: 0.99},
+               "delivery" => %{choice: :direct, confidence: 0.99, probabilities: %{direct: 0.99}}
+             }}
           end)
 
         {:ok, state, %{candidate_decisions: candidate_decisions}}
@@ -167,7 +172,14 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
         {:ok, state, %{candidate_decisions: candidate_decisions}}
       end
 
-      ctx = Context.new(source: @multi_cue_fountain, services: %{system_one: mock_system_one})
+      ctx =
+        Context.new(
+          source: @multi_cue_fountain,
+          services: %{
+            system_one: mock_system_one,
+            inference: fn _, _ -> {:error, :unresolved_fixture_candidate} end
+          }
+        )
 
       assert {:ok, final_ctx} = Runner.run(defn, ctx)
       assemble_art = final_ctx.artifacts[:assemble_cast]

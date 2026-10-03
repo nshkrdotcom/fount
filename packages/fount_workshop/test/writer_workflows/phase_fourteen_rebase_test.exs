@@ -19,8 +19,13 @@ defmodule FountWorkshop.PhaseFourteenRebaseTest do
       )
 
     action = Enum.find(base.ir.elements, &(&1.type == :action))
-    {:ok, repo} = ContinuationStore.start_link(base)
-    on_exit(fn -> if Process.alive?(repo), do: Agent.stop(repo) end)
+
+    repo =
+      start_supervised!(%{
+        id: ContinuationStore,
+        start: {ContinuationStore, :start_link, [base]}
+      })
+
     services = %{store: %Store{repo: repo, module: ContinuationStore}}
     assert {:ok, session} = Session.open(base, request(base), services)
 

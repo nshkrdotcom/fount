@@ -1,6 +1,6 @@
 defmodule Fount.Intelligence.Pipeline.Dispatch do
   @moduledoc "Bridges System One calls to the caller's existing durable Run dispatch hook."
-  alias Fount.Observe.{Cancellation, Question}
+  alias Fount.Observe.{Cancellation, Error, Question}
   alias Fount.Writing.CanonicalJSON
 
   def call(context, pack, state, questions, fun) do
@@ -20,7 +20,7 @@ defmodule Fount.Intelligence.Pipeline.Dispatch do
 
   defp audited_call(hook, pack, state, questions, fun) do
     snapshot = %{
-      "state" => state,
+      "state" => state |> Jason.encode!() |> Jason.decode!(),
       "questions" =>
         Enum.map(questions, fn {key, q} ->
           %{"key" => key, "spec" => Question.specification(q)}
@@ -36,7 +36,7 @@ defmodule Fount.Intelligence.Pipeline.Dispatch do
 
     case hook.(:before, attrs) do
       :ok -> save_result(hook, attrs, pack, fun.())
-      {:reuse, %{object: object}} -> {:ok, pack, restore(object)}
+      {:reuse, %{object: object}} -> validate_result(hook, attrs, pack, restore(object))
       {:error, reason} -> {:error, pack, reason}
     end
   end
@@ -46,17 +46,36 @@ defmodule Fount.Intelligence.Pipeline.Dispatch do
     result = %{"status" => "ok", "object" => plain, "usage" => plain["usage"] || %{}}
 
     case hook.(:after, Map.put(attrs, :result, result)) do
-      :ok -> {:ok, pack, response}
+      :ok -> validate_result(hook, attrs, pack, response)
       {:error, reason} -> {:error, pack, reason}
     end
   end
 
   defp save_result(hook, attrs, pack, {:error, _item, reason}) do
-    result = %{"status" => "unknown", "category" => "system_one_unavailable"}
+    result = %{
+      "status" => "unknown",
+      "category" => "system_one_unavailable",
+      "diagnostics" => error_diagnostics(reason)
+    }
 
     case hook.(:after, Map.put(attrs, :result, result)) do
       :ok -> {:error, pack, reason}
       {:error, error} -> {:error, pack, error}
+    end
+  end
+
+  defp error_diagnostics(%{error: %Error{} = error, resource_usage: usage}),
+    do: %{"error" => Error.to_map(error), "resource_usage" => usage}
+
+  defp error_diagnostics(%Error{} = error), do: %{"error" => Error.to_map(error)}
+  defp error_diagnostics(_), do: %{"error" => %{"class" => "provider_unavailable"}}
+
+  defp validate_result(hook, attrs, pack, response) do
+    validation = %{"outcome" => "passed", "validator_version" => "semantic_import_v2"}
+
+    case hook.(:validation, Map.put(attrs, :validation_result, validation)) do
+      :ok -> {:ok, pack, response}
+      {:error, reason} -> {:error, pack, reason}
     end
   end
 

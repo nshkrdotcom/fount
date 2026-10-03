@@ -238,12 +238,15 @@ defmodule Fount.Intelligence.Pipeline.Runner do
       {:error, {:missing_service, :system_one}, context}
     else
       est_cost_per_pack = Map.get(stage.config, :est_cost_per_pack, 0.0005)
+      {packs, deferred} = affordable_items(packs, context.budget, est_cost_per_pack)
       total_est = length(packs) * est_cost_per_pack
 
       case Budget.reserve(context.budget, total_est) do
         {:ok, updated_budget} ->
           ctx_with_budget = %{context | budget: updated_budget}
+
           execute_system_one_packs(client, stage, ctx_with_budget, packs, total_est)
+          |> defer_packs(deferred)
 
         {:error, :budget_exhausted, updated_budget} ->
           Logger.warning("System One pack dispatch halted: budget limit reached ($0.15)")
@@ -253,7 +256,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
            %{
              accepted: [],
              refined: [],
-             escalated: packs,
+             escalated: packs ++ deferred,
              decisions: %{},
              partial_reason: :budget_exhausted
            }, final_context}
@@ -261,25 +264,24 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     end
   end
 
+  defp execute_system_one_packs(_client, _stage, context, [], _total_est),
+    do: {:ok, %{accepted: [], refined: [], escalated: [], decisions: %{}}, context}
+
   defp execute_system_one_packs(client, stage, context, packs, total_est) do
     handler = stage.handler
     concurrency = Map.get(stage.config, :concurrency, 8)
     gate_config = Map.get(stage.config, :gating, %{})
 
     results = run_packs_stream(packs, client, stage.config, handler, context, concurrency)
+    raise_injected_fault(results)
     {successful, failed} = Enum.split_with(results, &match?({:ok, _item, _resp}, &1))
 
     cost_per_pack = total_est / max(1, length(packs))
 
-    actual_successful_cost =
-      Enum.reduce(successful, 0.0, fn {:ok, _item, resp}, acc ->
-        acc + extract_usage_cost(resp)
-      end)
-
     successful_cost =
-      if actual_successful_cost > 0.0,
-        do: actual_successful_cost,
-        else: length(successful) * cost_per_pack
+      Enum.reduce(successful, 0.0, fn {:ok, _item, resp}, acc ->
+        acc + extract_usage_cost(resp, cost_per_pack)
+      end)
 
     reserved_successful = length(successful) * cost_per_pack
     failed_reserved = length(failed) * cost_per_pack
@@ -309,7 +311,19 @@ defmodule Fount.Intelligence.Pipeline.Runner do
       end)
 
     final_context = append_usage(final_context, trace)
-    {:ok, processed, final_context}
+
+    if failed != [] and Keyword.get(context.opts, :dispatch_hook) do
+      {:error, :ambiguous_provider_outcome, final_context}
+    else
+      {:ok, processed, final_context}
+    end
+  end
+
+  defp raise_injected_fault(results) do
+    Enum.each(results, fn
+      {:error, _, {:injected_fault, exception}} -> raise exception
+      _ -> :ok
+    end)
   end
 
   defp append_usage(context, trace) do
@@ -326,7 +340,19 @@ defmodule Fount.Intelligence.Pipeline.Runner do
       on_timeout: :kill_task,
       zip_input_on_exit: true
     )
-    |> Enum.map(&normalize_stream_result/1)
+    |> collect_stream_results(not is_nil(Keyword.get(context.opts, :dispatch_hook)))
+  end
+
+  defp collect_stream_results(stream, stop_on_error?) do
+    stream
+    |> Enum.reduce_while([], fn value, results ->
+      result = normalize_stream_result(value)
+
+      if stop_on_error? and match?({:error, _, _}, result),
+        do: {:halt, [result | results]},
+        else: {:cont, [result | results]}
+    end)
+    |> Enum.reverse()
   end
 
   defp normalize_stream_result({:ok, {:ok, item, resp}}), do: {:ok, item, resp}
@@ -344,7 +370,10 @@ defmodule Fount.Intelligence.Pipeline.Runner do
       dispatch_pack_client(client, pack, config, handler, context, state, questions)
     end)
   rescue
-    e -> {:error, pack, {:worker_exception, Exception.message(e)}}
+    e ->
+      if Keyword.get(context.opts, :fault_injector),
+        do: {:error, pack, {:injected_fault, e}},
+        else: {:error, pack, {:worker_exception, Exception.message(e)}}
   catch
     :exit, reason -> {:error, pack, {:worker_exit, reason}}
   end
@@ -381,8 +410,10 @@ defmodule Fount.Intelligence.Pipeline.Runner do
   defp invoke_pack_fun(client, pack, state, questions) do
     case client.(state, questions) do
       {:ok, resp} -> {:ok, pack, resp}
-      {:ok, item, resp} -> {:ok, item, resp}
-      other -> other
+      {:ok, _item, resp} -> {:ok, pack, resp}
+      {:error, _item, reason} -> {:error, pack, reason}
+      {:error, reason} -> {:error, pack, reason}
+      other -> {:error, pack, {:unexpected_provider_result, other}}
     end
   end
 
@@ -538,17 +569,49 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     if is_nil(client) do
       {:error, {:missing_service, :inference}, context}
     else
+      {escalated, deferred} = affordable_items(escalated, context.budget, 0.003)
       est_cost = length(escalated) * 0.003
 
       case Budget.reserve(context.budget, est_cost) do
         {:ok, updated_budget} ->
           ctx_with_budget = %{context | budget: updated_budget}
+
           execute_targeted_inference(client, stage, ctx_with_budget, escalated, est_cost)
+          |> defer_inference(deferred)
 
         {:error, :budget_exhausted, updated_budget} ->
-          handle_exhausted_inference(escalated, updated_budget, context)
+          handle_exhausted_inference(escalated ++ deferred, updated_budget, context)
       end
     end
+  end
+
+  defp defer_packs({:ok, result, next}, [_ | _] = deferred) do
+    {:ok,
+     result
+     |> Map.update!(:escalated, &(&1 ++ deferred))
+     |> Map.put(:partial_reason, :budget_exhausted), next}
+  end
+
+  defp defer_packs(result, _deferred), do: result
+
+  defp defer_inference({:ok, result, next}, [_ | _] = deferred) do
+    unresolved = Enum.map(deferred, &%{item: &1, reason: :budget_exhausted})
+
+    {:ok,
+     result
+     |> Map.update!(:unresolvable, &(&1 ++ unresolved))
+     |> Map.put(:partial_reason, :budget_exhausted), next}
+  end
+
+  defp defer_inference(result, _deferred), do: result
+
+  defp affordable_items(items, budget, estimate) do
+    count =
+      if budget.exhausted?,
+        do: 0,
+        else: trunc(Float.round(Budget.remaining(budget) / estimate, 6))
+
+    Enum.split(items, count)
   end
 
   defp handle_exhausted_inference(escalated, budget, context) do
@@ -559,6 +622,9 @@ defmodule Fount.Intelligence.Pipeline.Runner do
      %{context | budget: budget}}
   end
 
+  defp execute_targeted_inference(_client, _stage, context, [], _est_cost),
+    do: {:ok, %{resolved: [], unresolvable: []}, context}
+
   defp execute_targeted_inference(client, stage, context, escalated, est_cost) do
     handler = stage.handler
     concurrency = Map.get(stage.config, :concurrency, 4)
@@ -566,6 +632,28 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     raw_results =
       run_inference_stream(escalated, client, stage.config, handler, context, concurrency)
 
+    fatal =
+      Enum.find_value(raw_results, fn
+        {:error, _, :semantic_returned_model_missing = reason} -> reason
+        {:error, _, {:semantic_returned_model_mismatch, _} = reason} -> reason
+        {:error, _, {:invalid_completion, _} = reason} -> reason
+        _ -> nil
+      end)
+
+    cond do
+      fatal ->
+        {:error, fatal, context}
+
+      Keyword.get(context.opts, :dispatch_hook) &&
+          Enum.any?(raw_results, &match?({:error, _, _}, &1)) ->
+        {:error, :ambiguous_provider_outcome, context}
+
+      true ->
+        settle_targeted_results(raw_results, context, escalated, est_cost)
+    end
+  end
+
+  defp settle_targeted_results(raw_results, context, escalated, est_cost) do
     {successful, failed} = Enum.split_with(raw_results, &match?({:ok, _item, _output}, &1))
     resolved = Enum.map(successful, fn {:ok, item, output} -> %{item: item, output: output} end)
 
@@ -574,15 +662,10 @@ defmodule Fount.Intelligence.Pipeline.Runner do
 
     cost_per_item = est_cost / max(1, length(escalated))
 
-    actual_successful_cost =
-      Enum.reduce(successful, 0.0, fn {:ok, _item, resp}, acc ->
-        acc + extract_usage_cost(resp)
-      end)
-
     successful_cost =
-      if actual_successful_cost > 0.0,
-        do: actual_successful_cost,
-        else: length(successful) * cost_per_item
+      Enum.reduce(successful, 0.0, fn {:ok, _item, resp}, acc ->
+        acc + extract_usage_cost(resp, cost_per_item)
+      end)
 
     reserved_successful = length(successful) * cost_per_item
     failed_reserved = length(failed) * cost_per_item
@@ -611,7 +694,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
       on_timeout: :kill_task,
       zip_input_on_exit: true
     )
-    |> Enum.map(&normalize_stream_result/1)
+    |> collect_stream_results(not is_nil(Keyword.get(context.opts, :dispatch_hook)))
   end
 
   defp execute_single_inference(client, item, config, handler, context) do
@@ -799,41 +882,11 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     end
   end
 
-  defp extract_usage_cost(resp) do
+  defp extract_usage_cost(resp, fallback \\ 0.0) do
     usage = extract_usage(resp)
-
-    input =
-      first_token_val(usage, ["prompt_tokens", "input_tokens", :prompt_tokens, :input_tokens])
-
-    output =
-      first_token_val(usage, [
-        "completion_tokens",
-        "output_tokens",
-        :completion_tokens,
-        :output_tokens
-      ])
-
-    total = first_token_val(usage, ["total_tokens", :total_tokens]) || input + output
-
-    calc_token_cost(input, output, total)
+    reported = Map.get(usage, "cost_usd") || Map.get(usage, :cost_usd)
+    if is_number(reported) and reported >= 0, do: reported * 1.0, else: fallback
   end
-
-  defp first_token_val(usage, keys) do
-    Enum.find_value(keys, 0, fn k ->
-      val = Map.get(usage, k)
-      if is_integer(val) and val > 0, do: val, else: nil
-    end)
-  end
-
-  defp calc_token_cost(input, output, _total) when input > 0 or output > 0 do
-    Float.round(input * 0.0000015 + output * 0.000006, 6)
-  end
-
-  defp calc_token_cost(_input, _output, total) when total > 0 do
-    Float.round(total * 0.000003, 6)
-  end
-
-  defp calc_token_cost(_, _, _), do: 0.0
 
   defp extract_batch_cost(evaluated_items, fallback_cost) do
     total_cost =

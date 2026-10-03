@@ -42,7 +42,8 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
         Stage.new!(
           id: :extract_candidates,
           type: :deterministic,
-          handler: &Cast.extract_candidates/3
+          handler: &Cast.extract_candidates/3,
+          config: %{include_prose: Keyword.get(opts, :include_prose, false)}
         ),
         Stage.new!(
           id: :pack_candidates,
@@ -65,7 +66,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
         Stage.new!(
           id: :resolve_candidates,
           type: :inference_targeted,
-          depends_on: [:classify_candidates],
+          depends_on: [:extract_candidates, :classify_candidates],
           handler: Cast,
           config: %{concurrency: Keyword.get(opts, :inference_concurrency, 4)}
         ),
@@ -100,6 +101,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
         Stage.new!(
           id: :extract_non_characters,
           type: :deterministic,
+          depends_on: [:assemble_cast],
           handler: &PrintedText.extract_non_characters/3
         ),
         Stage.new!(
@@ -190,7 +192,14 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
 
     # 5. Locations, documents, organizations
     locations = Map.get(locations_data, :locations, [])
-    documents = Map.get(non_char_data, :documents, [])
+
+    documents =
+      Map.get(non_char_data, :documents, []) ++
+        Enum.map(
+          Map.get(non_char_data, :heading_inserts, []),
+          &Map.put(&1, :kind, "document_text")
+        )
+
     organizations = Map.get(non_char_data, :organizations, [])
     temporal_links = Map.get(identity_data, :temporal_version_links, [])
     family_links = Map.get(identity_data, :family_relative_links, [])
@@ -201,7 +210,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     # Master summary
     summary = %{
       character_count: length(canonical_characters),
-      speaker_turn_count: length(remapped_speaker_occurrences),
+      speaker_turn_count: Enum.count(remapped_speaker_occurrences, &(&1.role == :speaker)),
       location_count: length(locations),
       scene_heading_count: length(raw_headings),
       document_count: length(documents),
@@ -329,11 +338,22 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     opts_list = if is_map(opts), do: Map.to_list(opts), else: opts
     services = resolve_services(opts)
     metadata = resolve_metadata(opts, source)
-    pipeline_defn = definition(opts_list)
+    pipeline_defn = definition(Keyword.put_new(opts_list, :include_prose, true))
 
     screenplay =
       Keyword.get(opts_list, :screenplay) ||
         Fount.Screenplay.from_document(Fount.parse!(source), cast_resolution: :manual)
+
+    {:ok, descriptor} = ImportAssessment.source_descriptor(screenplay)
+
+    metadata =
+      Map.merge(
+        metadata,
+        Map.take(
+          descriptor,
+          ~w(source_sha256 render_sha256 source_basis source_artifact_id literal_elements)
+        )
+      )
 
     context = %{
       Context.new(
@@ -411,12 +431,18 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     master = extract_master_artifact(artifacts)
 
     span_bindings = build_span_bindings(source, master)
-    occurrences = build_canonical_occurrences(Map.get(master, :occurrences, []), source)
+    literal_ids = MapSet.new(Enum.map(metadata["literal_elements"], & &1["element_id"]))
+
+    occurrences =
+      build_canonical_occurrences(Map.get(master, :occurrences, []), source, literal_ids)
+
     headings = build_canonical_headings(Map.get(master, :scene_headings, []), source)
     entities = build_canonical_entities(Map.get(master, :entities, []), occurrences)
     coverage = build_canonical_coverage(Map.get(master, :coverage, %{}), span_bindings)
     unresolved = build_canonical_unresolved(Map.get(master, :coverage, %{}))
     cue_decisions = build_canonical_cue_decisions(artifacts, occurrences, source)
+    unsettled_cues = Enum.filter(cue_decisions, &(&1["disposition"] == "unresolved"))
+    coverage = Map.put(coverage, "complete", coverage["complete"] and unsettled_cues == [])
     usage_trace = build_canonical_usage_trace(ctx)
     summary = build_canonical_summary(Map.get(master, :summary, %{}))
 
@@ -432,9 +458,12 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
       "coverage" => coverage,
       "unresolved" => unresolved,
       "cue_decisions" => cue_decisions,
-      "usage_trace" => usage_trace,
+      "usage_trace" => ensure_string_keys(usage_trace),
       "summary" => summary,
-      "source_sha256" => metadata["source_sha256"]
+      "source_sha256" => metadata["source_sha256"],
+      "source_basis" => metadata["source_basis"],
+      "source_artifact_id" => metadata["source_artifact_id"],
+      "render_sha256" => metadata["render_sha256"]
     }
   end
 
@@ -489,7 +518,6 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
         |> Enum.filter(&(&1["entity_id"] == id))
         |> Enum.flat_map(& &1["evidence"])
         |> Enum.uniq()
-        |> Enum.take(128)
 
       kind = to_string(field(e, [:kind, "kind"], "character"))
 
@@ -497,25 +525,37 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
         "local_id" => id,
         "kind" => if(kind == "document", do: "document_text", else: kind),
         "label" => field(e, [:display_name, "display_name", :name, "name"]),
-        "aliases" => [],
+        "aliases" =>
+          Enum.map(field(e, [:aliases, "aliases"], []), fn label ->
+            %{
+              "label" => label,
+              "relation" => "alias",
+              "evidence" =>
+                Enum.filter(
+                  evidence,
+                  &String.contains?(&1["quote"], label)
+                )
+                |> Enum.take(32)
+            }
+          end),
         "certainty" => "supported",
         "confidence" => nil,
-        "evidence" => evidence
+        "evidence" => Enum.take(evidence, 128)
       }
     end)
   end
 
-  defp build_canonical_occurrences(rows, source) do
+  defp build_canonical_occurrences(rows, source, literal_ids) do
     Enum.map(rows, fn row ->
       heading? = row[:kind] == :heading
+      element_id = row[:element_id] || get_in(row, [:evidence, :element_id])
 
       %{
         "local_id" => "occ:" <> Fount.ID.hash(row[:occurrence_id]),
         "entity_id" => row[:entity_id],
         "role" =>
           if(heading?, do: "location_heading", else: to_string(row[:role] || "printed_text")),
-        "literal_element_id" =>
-          to_string(row[:element_id] || get_in(row, [:evidence, :element_id])),
+        "literal_element_id" => if(MapSet.member?(literal_ids, element_id), do: element_id),
         "certainty" => "supported",
         "evidence" => [canonical_evidence_item(row[:evidence], source)],
         "physical_presence" => row[:presence],
@@ -614,7 +654,10 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
   end
 
   defp build_canonical_cue_decisions(artifacts, occurrences, source) do
-    candidates = artifacts[:extract_candidates].data.candidates
+    candidates =
+      artifacts[:extract_candidates].data.candidates
+      |> Enum.reject(&(Map.get(&1, :kind) == :prose))
+
     printed = artifacts[:assemble_cast].data.printed_documents
     directions = artifacts[:assemble_cast].data.direction_cues
 
@@ -645,7 +688,10 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     do: "non_character"
 
   defp canonical_disposition(candidate, _occurrence, printed, directions) do
-    if Enum.any?(printed, &(to_string(candidate.id) in (&1[:element_ids] || []))) or
+    if Enum.any?(
+         printed,
+         &(to_string(candidate.id) in List.wrap(&1[:element_ids] || &1[:element_id]))
+       ) or
          Enum.any?(directions, &(&1.id == candidate.id)), do: "non_character", else: "unresolved"
   end
 

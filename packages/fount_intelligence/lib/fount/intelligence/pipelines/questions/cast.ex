@@ -22,6 +22,12 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
            {"printed",
             "On-screen printed text: sign, insert, letter, title card, or screen display."},
            {"direction", "Technical instruction, camera direction, sound cue, or transition."},
+           {"presence",
+            "The entire candidate names a person or role physically present in action; never printed text or a sentence fragment containing a person and a verb."},
+           {"mentioned",
+            "The entire candidate names a person or role referred to without physical presence; never a partial sentence."},
+           {"non_person",
+            "An object, vehicle, place, organization, or fragment of ordinary action; not a person and not printed text."},
            {"ambiguous", "Context is insufficient or contradictory to determine role."}
          ]
        )},
@@ -57,12 +63,19 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
     ext = candidate_extension(candidate)
 
     prompt =
-      "Classify the dramatic function of candidate cue '#{text}' #{ext} in its immediate scene context."
+      "Classify candidate '#{text}' #{ext} in its immediate source context. " <>
+        candidate_basis(candidate)
 
     Question.choice(prompt, [
       {"speech", "A character delivering spoken dialogue."},
       {"printed", "On-screen printed text: sign, insert, letter, title card, or screen display."},
       {"direction", "Technical instruction, camera direction, sound cue, or transition."},
+      {"presence",
+       "The entire candidate names a person or role physically present in action; never printed text or a sentence fragment containing a person and a verb."},
+      {"mentioned",
+       "The entire candidate names a person or role referred to without physical presence; never a partial sentence."},
+      {"non_person",
+       "An object, vehicle, place, organization, or fragment of ordinary action; not a person and not printed text."},
       {"ambiguous", "Context is insufficient or contradictory to determine role."}
     ])
   end
@@ -111,6 +124,15 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
   defp candidate_text(%{text: t}) when is_binary(t), do: t
   defp candidate_text(%{"text" => t}) when is_binary(t), do: t
   defp candidate_text(_), do: "CUE"
+
+  defp candidate_basis(%{kind: :prose}),
+    do:
+      "This candidate is a name or phrase inside action prose, not a dialogue cue. " <>
+        "Use surrounding source context to distinguish printed words, physical presence, and a person merely mentioned. Text being typed, read from a document, or shown on a screen is printed, including screenplay text within the story."
+
+  defp candidate_basis(_),
+    do:
+      "This candidate is a literal character cue; use its following dialogue and adjacent action."
 
   defp candidate_extension(%{extension: e}) when is_binary(e) and e != "", do: e
   defp candidate_extension(%{ext: e}) when is_binary(e) and e != "", do: e

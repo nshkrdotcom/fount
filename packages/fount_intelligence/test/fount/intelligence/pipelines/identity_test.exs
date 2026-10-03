@@ -174,7 +174,7 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       if is_map(state) and Map.has_key?(state, :candidates) do
         {:ok, state, %{candidate_decisions: evaluate_test_candidates(state.candidates)}}
       else
-        {:ok, state, %{answers: %{"same_person" => %{noul: 0.90}}}}
+        fixture_identity_answer(state)
       end
     end
 
@@ -183,6 +183,27 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
     end
 
     %{system_one: mock_system_one, inference: mock_inference}
+  end
+
+  defp fixture_identity_answer(state) do
+    relation =
+      if state.relationship_hypothesis == :alias_candidate,
+        do: :identical,
+        else: state.relationship_hypothesis
+
+    {:ok, state,
+     %{
+       answers: %{
+         "same_person" => %{
+           noul: if(relation in [:family_relative, :distinct_different], do: 0.01, else: 0.99)
+         },
+         "relationship" => %{
+           choice: relation,
+           confidence: 0.99,
+           probabilities: %{relation => 0.99}
+         }
+       }
+     }}
   end
 
   defp evaluate_test_candidates(candidates) do
@@ -218,12 +239,11 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
   end
 
   defp printed_test_candidate?(text) do
-    String.contains?(text, ":") or
-      byte_size(text) > 35 or
-      String.starts_with?(text, "WORK ORDER") or
-      String.starts_with?(text, "CHYRON") or
-      String.starts_with?(text, "INSERT") or
-      String.starts_with?(text, "TITLE")
+    String.contains?(text, [":", " / ", "CHARGE"]) or byte_size(text) > 35 or
+      Enum.any?(
+        ["COUNT ", "ON THE ", "ON EVAN'S", "WORK ORDER", "CHYRON", "INSERT", "TITLE"],
+        &String.starts_with?(text, &1)
+      )
   end
 
   defp test_delivery_choice(true, _), do: :off_screen

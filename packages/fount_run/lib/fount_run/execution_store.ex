@@ -76,7 +76,7 @@ defmodule FountRun.ExecutionStore do
       {:error, _} = error -> error
     end
   rescue
-    _error in Postgrex.Error -> {:error, :storage_error}
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> {:error, :storage_error}
   end
 
   def link_session(repo, claim, session_id) when is_map(claim) and is_binary(session_id) do
@@ -328,6 +328,12 @@ defmodule FountRun.ExecutionStore do
 
       q!(
         repo,
+        "UPDATE fount_run_provider_requests SET status='unknown',updated_at=now() WHERE step_id=$1::text::uuid AND status='dispatched'",
+        [claim["step_id"]]
+      )
+
+      q!(
+        repo,
         "UPDATE fount_run_steps SET status='waiting',lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,heartbeat_at=NULL,updated_at=now() WHERE id=$1::text::uuid",
         [claim["step_id"]]
       )
@@ -359,6 +365,12 @@ defmodule FountRun.ExecutionStore do
       ensure_claim_owner!(repo, run, claim, :commit, allow_control: true)
       step = locked_step(repo, claim["run_id"], claim["step_id"])
       error = %{"reason" => safe_reason(reason)}
+
+      q!(
+        repo,
+        "UPDATE fount_run_provider_requests SET status='unknown',updated_at=now() WHERE step_id=$1::text::uuid AND status='dispatched'",
+        [claim["step_id"]]
+      )
 
       q!(
         repo,
@@ -468,7 +480,7 @@ defmodule FountRun.ExecutionStore do
       end
     end
   rescue
-    _error in Postgrex.Error -> {:error, :storage_error}
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> {:error, :storage_error}
   end
 
   def remaining_limits(repo, claim) when is_map(claim) do
@@ -500,7 +512,7 @@ defmodule FountRun.ExecutionStore do
        transient_retries: max(limits["max_transient_retries"] - step["transient_retry_count"], 0)
      }}
   rescue
-    _error in Postgrex.Error -> {:error, :storage_error}
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> {:error, :storage_error}
   end
 
   def operation_key(claim) when is_map(claim), do: claim["operation_key"]
@@ -884,6 +896,10 @@ defmodule FountRun.ExecutionStore do
     run = locked_run(repo, claim["run_id"])
     ensure_claim_owner!(repo, run, claim, :commit)
     step = locked_step(repo, claim["run_id"], claim["step_id"])
+
+    if claim["stage"] == "semantic_execute" and ambiguous_provider?(repo, claim["step_id"]),
+      do: rollback(repo, :ambiguous_provider_outcome)
+
     fingerprint = CanonicalJSON.hash(result)
     candidate_id = result["candidate_id"]
     report_ids = result["report_ids"] || []
@@ -1304,7 +1320,7 @@ defmodule FountRun.ExecutionStore do
       {:error, reason} -> {:error, reason}
     end
   rescue
-    _error in Postgrex.Error -> {:error, :storage_error}
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> {:error, :storage_error}
   end
 
   defp unwrap_claim({:ok, {:claimed, claim}}), do: {:ok, claim}

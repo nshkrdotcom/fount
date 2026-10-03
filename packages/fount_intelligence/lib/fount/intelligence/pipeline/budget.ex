@@ -1,10 +1,11 @@
 defmodule Fount.Intelligence.Pipeline.Budget do
   @moduledoc """
-  Durable spending budget ledger for pipeline execution.
+  In-memory estimated spending ledger for pipeline execution.
 
-  Enforces strict financial limits on remote provider dispatches (System One,
-  Inference) to prevent runaway charges. Default max cost is $0.15 to strictly
-  preserve user credits.
+  Reserves estimates before concurrent dispatch and stops additional batches when
+  estimated exposure reaches the configured limit (default $0.15). Provider usage
+  is retained separately; estimates are not a guarantee of the final billed cost.
+  Durable call accounting and replay protection belong to the existing Run store.
 
   Uses normalized 6-decimal precision arithmetic to eliminate IEEE 754 float jitter
   (e.g. 0.1 + 0.1 + 0.1 == 0.30).
@@ -70,7 +71,9 @@ defmodule Fount.Intelligence.Pipeline.Budget do
 
   def reserve(%__MODULE__{} = budget, est_cost) when is_number(est_cost) and est_cost >= 0 do
     est = round_currency(est_cost)
-    total_projected = round_currency(budget.settled_cost + budget.reserved_cost + est)
+
+    total_projected =
+      round_currency(budget.settled_cost + budget.reserved_cost + budget.unknown_exposure + est)
 
     if total_projected <= budget.max_cost do
       {:ok,

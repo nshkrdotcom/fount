@@ -21,11 +21,12 @@ defmodule Fount.Semantics.SourceInventory do
     scenes = screenplay.ir.scenes |> Enum.with_index(1) |> Map.new(fn {scene, n} -> {scene.id, n} end)
 
     context = cue_context_index(screenplay)
+    blocks = Map.new(Query.dialogue_blocks(screenplay), &{&1.cue_id, &1})
 
     cues =
       screenplay
       |> Query.elements(:character)
-      |> Enum.map(&cue(screenplay, &1, scenes, context))
+      |> Enum.map(&cue(screenplay, &1, scenes, context, blocks))
 
     headings =
       screenplay
@@ -110,9 +111,9 @@ defmodule Fount.Semantics.SourceInventory do
 
   def schema_version, do: @schema_version
 
-  defp cue(screenplay, element, scenes, context) do
+  defp cue(screenplay, element, scenes, context, blocks) do
     scene = Query.scene_for(screenplay, element.id)
-    block = Query.block_for(screenplay, element.id)
+    block = Map.get(blocks, element.id)
 
     %{
       local_id: "character:" <> element.id,

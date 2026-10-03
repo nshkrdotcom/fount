@@ -80,7 +80,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
     assert semantic.latest_assessment["run_id"] == run["id"]
     assert semantic.latest_assessment["model"] == "gpt-6.1-sol"
     assert semantic.latest_assessment["reasoning_effort"] == "low"
-    assert semantic.latest_assessment["provider_returned_model"] == "gpt-6.1-sol"
+    assert semantic.latest_assessment["provider_returned_model"] == nil
     assert semantic.coverage["processed_span_ids"] != []
 
     refute Enum.any?(semantic.characters, &(&1.display_name == "WORK ORDER"))
@@ -243,7 +243,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
 
     context = owner_context(run)
     assert {:ok, opts} = Services.worker_step_opts("test-owner", run["screenplay_id"], run)
-    for _ <- 1..5, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
+    for _ <- 1..2, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
     assert {:ok, current} = FountRun.get_run(Fount.Repo, run["id"], context)
     assert current["stage"] == "semantic_persist"
     assert {:ok, _} = FountRun.stop_run(Fount.Repo, run["id"], context)
@@ -398,32 +398,24 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
         [run["id"]]
       ).rows
 
-    assert length(rows) == 3
+    observations = Enum.filter(rows, fn [snapshot, _] -> is_map(snapshot["state"]) end)
 
-    [extraction, initial] =
-      Enum.find(rows, fn [snapshot, _] -> snapshot["purpose"] == "semantic_import_chunk" end)
+    completions =
+      Enum.filter(rows, fn [snapshot, _] -> snapshot["purpose"] == "semantic_candidate" end)
 
-    [review, corrected] =
-      Enum.find(rows, fn [snapshot, _] -> snapshot["purpose"] == "semantic_import_review" end)
+    assert observations != []
+    assert length(completions) == 1
+    [[request, response]] = completions
+    assert request["prompt"] =~ "EVELYN enters"
+    assert request["model"] == "gpt-6.1-sol"
+    assert request["reasoning_effort"] == "low"
+    assert response["object"]["role"] == "presence"
+    refute Enum.any?(context.semantic.characters, &(&1.display_name == "WORK ORDER"))
 
-    [reconcile, _] =
-      Enum.find(rows, fn [snapshot, _] -> snapshot["purpose"] == "semantic_import_reconcile" end)
-
-    refute Enum.any?(initial["object"]["entities"], &(&1["label"] == "EVELYN"))
-    assert Enum.any?(corrected["object"]["entities"], &(&1["label"] == "EVELYN"))
-
-    assert Enum.find(initial["object"]["entities"], &(&1["label"] == "WORK ORDER"))["kind"] ==
-             "character"
-
-    assert Enum.find(corrected["object"]["entities"], &(&1["label"] == "WORK ORDER"))["kind"] ==
-             "document_text"
-
-    assert extraction["purpose"] == "semantic_import_chunk"
-    assert review["purpose"] == "semantic_import_review"
-    assert review["prompt"] =~ "Independently reread ALL raw payload"
-    assert review["model"] == "gpt-6.1-sol"
-    assert review["reasoning_effort"] == "low"
-    assert reconcile["purpose"] == "semantic_import_reconcile"
+    assert Enum.any?(
+             context.semantic.characters,
+             &(&1.display_name == "EVELYN" and &1.presence_occurrences == 1)
+           )
   end
 
   test "fully read source with unresolved identity remains partial" do
@@ -440,7 +432,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
     complete_semantic_run(run)
     assert {:ok, context} = ProjectContext.load("test-owner", project["key"])
     assert context.semantic.assessment_state == :partial
-    assert context.semantic.coverage["complete"] == true
+    assert context.semantic.coverage["complete"] == false
     assert context.semantic.latest_assessment["result"]["unresolved"] != []
   end
 
@@ -481,7 +473,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
 
       context = owner_context(run)
       assert {:ok, opts} = Services.worker_step_opts("test-owner", run["screenplay_id"], run)
-      for _ <- 1..2, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
+      for _ <- 1..1, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
       assert {:error, _} = FountRun.step(Fount.Repo, run["id"], context, opts)
 
       assert {:ok, row} =
@@ -492,7 +484,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
       assert [[validation]] =
                Ecto.Adapters.SQL.query!(
                  Fount.Repo,
-                 "SELECT validation_result FROM fount_run_provider_requests WHERE run_id=$1::text::uuid",
+                 "SELECT validation_result FROM fount_run_provider_requests WHERE run_id=$1::text::uuid AND request_snapshot ? 'purpose'",
                  [run["id"]]
                ).rows
 
@@ -507,7 +499,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
       assert [[1]] =
                Ecto.Adapters.SQL.query!(
                  Fount.Repo,
-                 "SELECT count(*) FROM fount_run_provider_requests WHERE run_id=$1::text::uuid",
+                 "SELECT count(*) FROM fount_run_provider_requests WHERE run_id=$1::text::uuid AND request_snapshot ? 'purpose'",
                  [run["id"]]
                ).rows
     end
@@ -537,7 +529,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
     complete_semantic_run(run)
     assert {:ok, context} = ProjectContext.load("test-owner", project["key"])
     assert context.current.import.bytes == source
-    assert context.semantic.coverage["completed_chunks"] > 1
+    assert context.semantic.coverage["complete"] == true
 
     assert Enum.any?(
              context.semantic.characters,
@@ -669,7 +661,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
 
     context = owner_context(run)
     assert {:ok, opts} = Services.worker_step_opts("test-owner", run["screenplay_id"], run)
-    for _ <- 1..2, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
+    for _ <- 1..1, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
 
     fault = fn
       :after_provider_call_before_response_persist -> raise "fixture acknowledgement lost"
@@ -680,7 +672,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
       FountRun.step(Fount.Repo, run["id"], context, Keyword.put(opts, :fault_injector, fault))
     end
 
-    assert_receive {:semantic_fixture_request, _}
+    assert_receive {:semantic_fixture_observation, _}
 
     Ecto.Adapters.SQL.query!(
       Fount.Repo,
@@ -746,7 +738,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
 
     context = owner_context(run)
     assert {:ok, opts} = Services.worker_step_opts("test-owner", run["screenplay_id"], run)
-    for _ <- 1..2, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
+    for _ <- 1..1, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
 
     assert {:ok, claim} =
              FountRun.ExecutionStore.claim(Fount.Repo, run["id"], "forged-worker", context)
@@ -757,17 +749,13 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
         [
           "request",
           "semantic_runtime",
-          "plan",
-          "chunks",
-          Access.at(0),
-          "spans",
-          Access.at(0),
-          "text"
+          "source",
+          "visible_source"
         ],
         "INJECTED PERSON"
       )
 
-    assert {:error, :semantic_checkpoint_plan_mismatch} =
+    assert {:error, :semantic_checkpoint_source_mismatch} =
              FountRun.SemanticAssessmentHandler.execute(
                forged,
                Keyword.merge(opts, repo: Fount.Repo, actor_context: context)
@@ -789,7 +777,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
 
     context = owner_context(run)
     assert {:ok, opts} = Services.worker_step_opts("test-owner", run["screenplay_id"], run)
-    for _ <- 1..2, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
+    for _ <- 1..1, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
 
     fault = fn
       :after_provider_response_persisted -> raise "fixture worker crashed after saved response"
@@ -800,7 +788,7 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
       FountRun.step(Fount.Repo, run["id"], context, Keyword.put(opts, :fault_injector, fault))
     end
 
-    assert_receive {:semantic_fixture_request, _}
+    assert_receive {:semantic_fixture_observation, _}
 
     assert [[nil]] =
              Ecto.Adapters.SQL.query!(
@@ -816,9 +804,9 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
     )
 
     assert {:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts)
-    assert_receive {:semantic_fixture_request, _}
-    refute_receive {:semantic_fixture_request, _}
+    assert_receive {:semantic_fixture_observation, _}
     complete_semantic_run(run)
+    refute_receive {:semantic_fixture_request, _}
 
     validations =
       Ecto.Adapters.SQL.query!(
@@ -855,12 +843,12 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
     end
 
     assert context.semantic.coverage["complete"] == false
-    assert context.semantic.coverage["omitted"] != []
+    assert context.semantic.coverage["unassessed"]["cast"] != []
     assert context.current.revision.id == source.revision.id
     assert context.current.import.bytes == @source
   end
 
-  test "reconciliation validation failure receives only one bounded repair and retains usage" do
+  test "targeted validation failure receives only one bounded repair and retains usage" do
     Application.put_env(:fount_web, :semantic_assessment,
       mode: :deterministic_fixture,
       client_factory:
@@ -878,12 +866,12 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
 
     context = owner_context(run)
     assert {:ok, opts} = Services.worker_step_opts("test-owner", run["screenplay_id"], run)
-    for _ <- 1..3, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
+    for _ <- 1..1, do: assert({:ok, _} = FountRun.step(Fount.Repo, run["id"], context, opts))
 
-    assert {:error, {:invalid_completion, :invalid_reconciliation}} =
+    assert {:error, {:invalid_completion, :invalid_candidate_resolution}} =
              FountRun.step(Fount.Repo, run["id"], context, opts)
 
-    for _ <- 1..4, do: assert_receive({:semantic_fixture_request, _})
+    for _ <- 1..2, do: assert_receive({:semantic_fixture_request, _})
     refute_receive {:semantic_fixture_request, _}
 
     assert {:ok, row} =
@@ -895,11 +883,11 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
     assert {:ok, usage} =
              Ecto.Adapters.SQL.query(
                Fount.Repo,
-               "SELECT count(*) FROM fount_run_provider_requests WHERE run_id=$1::text::uuid",
+               "SELECT count(*) FROM fount_run_provider_requests WHERE run_id=$1::text::uuid AND request_snapshot ? 'purpose'",
                [run["id"]]
              )
 
-    assert usage.rows == [[4]]
+    assert usage.rows == [[2]]
     fixture_service!()
 
     assert {:ok, %{run: retry}} =

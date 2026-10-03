@@ -10,7 +10,7 @@ defmodule Fount.Intelligence.Pipelines.Identity do
 
   @behaviour Fount.Intelligence.Pipeline.StageHandler
 
-  alias Fount.Intelligence.Pipeline.{Definition, Stage}
+  alias Fount.Intelligence.Pipeline.{Context, Definition, Stage}
   alias Fount.Intelligence.Pipelines.Questions
 
   @doc "Builds the Identity pipeline definition."
@@ -73,6 +73,21 @@ defmodule Fount.Intelligence.Pipelines.Identity do
         end
       end)
 
+    alias_source =
+      if is_binary(context.source) do
+        Context.screenplay(context)
+        |> Fount.Query.elements(:action)
+        |> Enum.map_join("\n", &Context.admissible_text(&1.text || ""))
+      else
+        ""
+      end
+
+    candidate_pairs =
+      Enum.map(
+        candidate_pairs ++ generic_repeat_pairs(characters),
+        &add_alias_support(&1, alias_source)
+      )
+
     {:ok,
      %{
        characters: characters,
@@ -81,6 +96,49 @@ defmodule Fount.Intelligence.Pipelines.Identity do
        total_pairs: length(candidate_pairs),
        co_occurrences: co_occurrences
      }}
+  end
+
+  defp generic_repeat_pairs(characters) do
+    characters
+    |> Enum.filter(
+      &(&1.display_name in ~w(GUARD COP NURSE MAN WOMAN CLERK TECHNICIAN ORDERLY WAITER DRIVER WORKER))
+    )
+    |> Enum.group_by(& &1.display_name)
+    |> Enum.flat_map(fn {_name, members} ->
+      members
+      |> Enum.sort_by(&(get_in(&1, [:evidence, :byte_start]) || 0))
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.map(fn [a, b] -> generic_repeat_pair(a, b) end)
+    end)
+  end
+
+  defp generic_repeat_pair(a, b) do
+    {:candidate, pair} =
+      build_basic_candidate(a.display_name, b.display_name, a, b, :alias_candidate, false, 0.5)
+
+    Map.put(pair, :generic_repeat?, true)
+  end
+
+  defp add_alias_support(pair, source) when is_binary(source) do
+    names = [pair.char_a.display_name, pair.char_b.display_name]
+
+    supported =
+      Enum.any?(names, fn name ->
+        other = Enum.find(names, &(&1 != name)) || name
+        String.contains?(source, name <> " is " <> other)
+      end)
+
+    alias_context =
+      if supported do
+        source
+        |> String.split("\n")
+        |> Enum.find("", fn line ->
+          Enum.all?(names, &String.contains?(line, &1))
+        end)
+        |> String.slice(0, 500)
+      end
+
+    pair |> Map.put(:explicit_alias?, supported) |> Map.put(:alias_context, alias_context)
   end
 
   defp extract_characters_and_occurrences(context, inputs) do
@@ -108,7 +166,9 @@ defmodule Fount.Intelligence.Pipelines.Identity do
 
   defp build_co_occurrence_set(occurrences) do
     occurrences
-    |> Enum.reject(&is_nil(&1.scene_ordinal))
+    |> Enum.reject(
+      &(Map.get(&1, :role) in [:physical_presence, :mentioned] or is_nil(&1.scene_ordinal))
+    )
     |> Enum.group_by(& &1.scene_ordinal, & &1.character_name)
     |> Enum.reduce(MapSet.new(), fn {_scene, names}, acc ->
       unique_names = Enum.uniq(names)
@@ -146,6 +206,9 @@ defmodule Fount.Intelligence.Pipelines.Identity do
 
   defp classify_and_build_candidate(u1, u2, c1, c2, name1, name2, co_occurring?) do
     cond do
+      u1 == u2 ->
+        :ignore
+
       numbered_role_mismatch?(u1, u2) ->
         :ignore
 
@@ -178,10 +241,10 @@ defmodule Fount.Intelligence.Pipelines.Identity do
     end
   end
 
-  defp build_temporal_candidate(u1, u2, c1, c2, base_name, version_name, co_occurring?) do
+  defp build_temporal_candidate(_u1, _u2, c1, c2, base_name, version_name, co_occurring?) do
     {:candidate,
      %{
-       id: "pair:#{Fount.ID.hash(u1 <> "::" <> u2)}",
+       id: "pair:#{Fount.ID.hash(c1.entity_id <> "::" <> c2.entity_id)}",
        char_a: c1,
        char_b: c2,
        relationship_hypothesis: :temporal_version,
@@ -192,10 +255,10 @@ defmodule Fount.Intelligence.Pipelines.Identity do
      }}
   end
 
-  defp build_basic_candidate(u1, u2, c1, c2, hypothesis, co_occurring?, confidence) do
+  defp build_basic_candidate(_u1, _u2, c1, c2, hypothesis, co_occurring?, confidence) do
     {:candidate,
      %{
-       id: "pair:#{Fount.ID.hash(u1 <> "::" <> u2)}",
+       id: "pair:#{Fount.ID.hash(c1.entity_id <> "::" <> c2.entity_id)}",
        char_a: c1,
        char_b: c2,
        relationship_hypothesis: hypothesis,
@@ -317,7 +380,15 @@ defmodule Fount.Intelligence.Pipelines.Identity do
           pair_id: pair.id,
           name_a: pair.char_a.display_name,
           name_b: pair.char_b.display_name,
-          co_occurring: pair.co_occurring
+          co_occurring: pair.co_occurring,
+          relationship_hypothesis: pair.relationship_hypothesis,
+          explicit_alias: Map.get(pair, :explicit_alias?, false),
+          generic_repeat: Map.get(pair, :generic_repeat?, false),
+          context_a: Map.get(pair.char_a, :identity_context, %{}),
+          context_b: Map.get(pair.char_b, :identity_context, %{}),
+          alias_context: Map.get(pair, :alias_context),
+          evidence_a: pair.char_a.evidence,
+          evidence_b: pair.char_b.evidence
         }
       }
     end)
@@ -354,11 +425,29 @@ defmodule Fount.Intelligence.Pipelines.Identity do
     identical_pairs =
       Enum.filter(
         verified_pairs,
-        &(&1.resolved_relationship == :identical and not &1.co_occurring)
+        &(&1.resolved_relationship == :identical and
+            (not &1.co_occurring or Map.get(&1, :explicit_alias?, false)))
       )
 
     # Constrained Connected Components with cannot-link constraints
-    clusters = build_constrained_clusters(characters, identical_pairs, co_occurrences)
+    alias_links =
+      MapSet.new(
+        Enum.map(
+          Enum.filter(identical_pairs, &Map.get(&1, :explicit_alias?, false)),
+          &order_pair(&1.char_a.display_name, &1.char_b.display_name)
+        )
+      )
+
+    clusters =
+      build_constrained_clusters(
+        characters,
+        identical_pairs,
+        verified_pairs
+        |> Enum.filter(&(&1.resolved_relationship == :distinct_different))
+        |> Enum.reduce(MapSet.difference(co_occurrences, alias_links), fn pair, acc ->
+          MapSet.put(acc, order_pair(pair.char_a.display_name, pair.char_b.display_name))
+        end)
+      )
 
     # Index canonical character entity_id by name
     name_to_entity_id =
@@ -402,14 +491,8 @@ defmodule Fount.Intelligence.Pipelines.Identity do
 
     # Map from old entity_id to canonical entity_id for remapping occurrences
     id_remap =
-      Enum.reduce(characters, %{}, fn char, acc ->
-        canonical_id = Map.get(name_to_entity_id, char.display_name, char.entity_id)
-
-        if canonical_id != char.entity_id do
-          Map.put(acc, char.entity_id, canonical_id)
-        else
-          acc
-        end
+      Enum.reduce(clusters, %{}, fn cluster, acc ->
+        Enum.reduce(cluster.member_ids, acc, &Map.put(&2, &1, cluster.entity_id))
       end)
 
     result = %{
@@ -422,8 +505,10 @@ defmodule Fount.Intelligence.Pipelines.Identity do
       verified_pair_count: length(verified_pairs),
       total_occurrences: length(occurrences),
       coverage: %{
-        complete: true,
-        unresolved_pairs: []
+        complete: Enum.all?(verified_pairs, &(&1.resolved_relationship != :ambiguous)),
+        unresolved_pairs:
+          Enum.filter(verified_pairs, &(&1.resolved_relationship == :ambiguous))
+          |> Enum.map(& &1.id)
       }
     }
 
@@ -439,34 +524,44 @@ defmodule Fount.Intelligence.Pipelines.Identity do
     relationship_dec =
       Map.get(pair_decisions, "relationship") || Map.get(pair_decisions, :relationship)
 
-    same_person_ans = if same_person_dec, do: Map.get(same_person_dec, :answer), else: nil
-    rel_ans = if relationship_dec, do: Map.get(relationship_dec, :answer), else: nil
+    same_person_ans = settled_answer(same_person_dec)
+    rel_ans = settled_answer(relationship_dec)
 
-    resolve_by_answers(pair, same_person_ans, rel_ans)
+    pair =
+      if Map.get(pair, :explicit_alias?, false), do: %{pair | co_occurring: false}, else: pair
+
+    if match?(
+         %{choice: choice} when choice in ["distinct_different", :distinct_different],
+         rel_ans
+       ) and
+         not match?(%{noul: n} when n >= 0.85, same_person_ans),
+       do: :distinct_different,
+       else: resolve_by_answers(pair, same_person_ans, rel_ans)
   end
 
-  defp resolve_by_answers(_pair, %{noul: noul}, _rel_ans) when is_number(noul) and noul < 0.25 do
-    :distinct_different
+  defp settled_answer(%{outcome: outcome, answer: answer})
+       when outcome in [:act, :confident_yes, :confident_no], do: answer
+
+  defp settled_answer(_), do: nil
+
+  defp resolve_by_answers(pair, %{noul: noul}, %{choice: choice}) when is_number(noul) do
+    relationship = normalize_choice_atom(choice)
+
+    if relationship == :identical and noul < 0.85 do
+      :ambiguous
+    else
+      resolve_by_choice(relationship, pair.co_occurring, pair.relationship_hypothesis)
+    end
   end
 
-  defp resolve_by_answers(pair, _same_person_ans, %{choice: choice}) when not is_nil(choice) do
-    resolve_by_choice(
-      normalize_choice_atom(choice),
-      pair.co_occurring,
-      pair.relationship_hypothesis
-    )
-  end
-
-  defp resolve_by_answers(pair, _same_person_ans, _rel_ans) do
-    pair.relationship_hypothesis
-  end
+  defp resolve_by_answers(_pair, _same_person_ans, _rel_ans), do: :ambiguous
 
   defp resolve_by_choice(:identical, true, _hyp), do: :distinct_different
   defp resolve_by_choice(:identical, false, _hyp), do: :identical
   defp resolve_by_choice(:temporal_version, _co_occ, _hyp), do: :temporal_version
   defp resolve_by_choice(:family_relative, _co_occ, _hyp), do: :family_relative
   defp resolve_by_choice(:distinct_different, _co_occ, _hyp), do: :distinct_different
-  defp resolve_by_choice(_other, _co_occ, hyp), do: hyp
+  defp resolve_by_choice(_other, _co_occ, _hyp), do: :ambiguous
 
   defp normalize_choice_atom(choice) when is_atom(choice), do: choice
 
@@ -487,7 +582,7 @@ defmodule Fount.Intelligence.Pipelines.Identity do
 
     initial_components =
       Map.new(characters, fn c ->
-        {c.display_name, %{canonical: c, members: [c]}}
+        {c.entity_id, %{canonical: c, members: [c]}}
       end)
 
     final_components =
@@ -514,8 +609,8 @@ defmodule Fount.Intelligence.Pipelines.Identity do
   end
 
   defp maybe_merge_pair_components(pair, comps, cannot_link) do
-    comp_a = Map.get(comps, pair.char_a.display_name)
-    comp_b = Map.get(comps, pair.char_b.display_name)
+    comp_a = Map.get(comps, pair.char_a.entity_id)
+    comp_b = Map.get(comps, pair.char_b.entity_id)
 
     if can_merge_components?(comp_a, comp_b, cannot_link) do
       apply_component_merge(comp_a, comp_b, comps)
@@ -528,7 +623,7 @@ defmodule Fount.Intelligence.Pipelines.Identity do
   defp can_merge_components?(_comp_a, nil, _cannot_link), do: false
 
   defp can_merge_components?(comp_a, comp_b, cannot_link) do
-    if comp_a.canonical.display_name == comp_b.canonical.display_name do
+    if comp_a.canonical.entity_id == comp_b.canonical.entity_id do
       false
     else
       not Enum.any?(comp_a.members, fn m_a ->
@@ -553,14 +648,14 @@ defmodule Fount.Intelligence.Pipelines.Identity do
     }
 
     Enum.reduce(merged_members, comps, fn m, acc ->
-      Map.put(acc, m.display_name, new_comp)
+      Map.put(acc, m.entity_id, new_comp)
     end)
   end
 
   defp format_cluster_components(final_components) do
     final_components
     |> Map.values()
-    |> Enum.uniq_by(& &1.canonical.display_name)
+    |> Enum.uniq_by(& &1.canonical.entity_id)
     |> Enum.map(&format_canonical_cluster/1)
     |> Enum.sort_by(& &1.occurrence_count, :desc)
   end
@@ -579,6 +674,7 @@ defmodule Fount.Intelligence.Pipelines.Identity do
 
     %{
       entity_id: primary.entity_id,
+      member_ids: Enum.map(comp.members, & &1.entity_id),
       display_name: primary.display_name,
       aliases: aliases,
       occurrence_count: total_count,

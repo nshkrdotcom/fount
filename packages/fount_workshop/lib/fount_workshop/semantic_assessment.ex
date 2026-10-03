@@ -34,7 +34,7 @@ defmodule FountWorkshop.SemanticAssessment do
     case Completion.complete(
            client,
            InferenceBridge.prompt(item),
-           InferenceBridge.schema(),
+           InferenceBridge.schema(item),
            validator,
            name: "semantic_candidate",
            inference_options: [model: @model, options: [reasoning_effort: @effort]],
@@ -42,20 +42,29 @@ defmodule FountWorkshop.SemanticAssessment do
            decode_repairs: 1,
            transient_retries: 0,
            dispatch_hook: hook,
+           audit_validation: true,
+           validator_version: ImportAssessment.schema_version(),
            uncertain_transport_errors: true,
            force_json_text: Keyword.get(opts, :force_json_text, false)
          ) do
-      {:ok, object, trace} -> {:ok, item, Map.put(object, "usage_trace", trace)}
-      {:error, reason, _trace} -> {:error, item, reason}
+      {:ok, object, trace} ->
+        {:ok, item,
+         object |> Map.put("usage_trace", trace) |> Map.put("usage", completion_usage(trace))}
+
+      {:error, reason, _trace} ->
+        {:error, item, reason}
     end
   end
 
-  defp validate_candidate(item, object) do
-    case InferenceBridge.validate_and_normalize_output(item, object) do
-      {:ok, _, %{"status" => "resolved"}} -> :ok
-      _ -> {:error, :invalid_candidate_resolution}
-    end
+  defp completion_usage(trace) do
+    costs = Enum.map(trace, &get_in(&1, ["usage", "cost_usd"]))
+
+    if costs != [] and Enum.all?(costs, &(is_number(&1) and &1 >= 0)),
+      do: %{"cost_usd" => Enum.sum(costs)},
+      else: %{}
   end
+
+  defp validate_candidate(item, object), do: InferenceBridge.validate(item, object)
 
   def new_cancellation, do: Cancellation.new()
   def cancel(token), do: Cancellation.cancel(token)

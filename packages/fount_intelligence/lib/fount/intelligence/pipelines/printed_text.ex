@@ -54,7 +54,6 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
     "CHYRON:",
     "ON SCREEN",
     "ON THE ",
-    "ON EVAN'S",
     "COUNT "
   ]
   @printed_contains [" / ", "OFFICE:", "CHARGE"]
@@ -64,7 +63,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
   # ============================================================================
 
   @doc "Extracts printed text cues, inserts, and entity candidates from screenplay elements."
-  def extract_non_characters(context, _inputs, _config) do
+  def extract_non_characters(context, inputs, _config) do
     screenplay = Context.screenplay(context)
 
     scenes_by_heading_id =
@@ -82,7 +81,47 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
         process_element(item, acc_state, scenes_by_heading_id, elements, total_elements)
       end)
 
+    candidates = filter_reviewed_cues(candidates, inputs[:assemble_cast], screenplay)
     {:ok, %{candidates: Enum.reverse(candidates), total_candidates: length(candidates)}}
+  end
+
+  defp filter_reviewed_cues(candidates, nil, _screenplay), do: candidates
+
+  defp filter_reviewed_cues(candidates, cast, screenplay) do
+    accepted = MapSet.new(Enum.map(cast.printed_documents, & &1.element_id))
+
+    candidates =
+      Enum.filter(candidates, fn c ->
+        c.type != :printed_cue or MapSet.member?(accepted, c.element_id)
+      end)
+
+    existing = MapSet.new(Enum.map(candidates, & &1.element_id))
+
+    additions =
+      cast.printed_documents
+      |> Enum.reject(&MapSet.member?(existing, &1.element_id))
+      |> Enum.map(&reviewed_printed_candidate(&1, screenplay))
+
+    additions ++ candidates
+  end
+
+  defp reviewed_printed_candidate(cue, screenplay) do
+    elem = Map.fetch!(screenplay.index.by_id, cue.element_id)
+    elements = screenplay.ir.elements
+    index = Enum.find_index(elements, &(&1.id == cue.element_id))
+
+    build_printed_candidate(
+      elem,
+      if(elem.type == :character, do: elem.text, else: cue.evidence.quote),
+      if(elem.type == :character,
+        do: next_dialogue_payload(elements, index, length(elements)),
+        else: nil
+      ),
+      cue.scene_ordinal
+    )
+    |> then(fn candidate ->
+      if elem.type == :character, do: candidate, else: %{candidate | type: :action_insert}
+    end)
   end
 
   defp process_element(
@@ -103,7 +142,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
          elements,
          total
        ) do
-    text = String.trim(elem.text)
+    text = elem.text |> Context.admissible_text() |> String.trim()
 
     if printed_cue?(text) do
       candidate =
@@ -122,7 +161,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
          _elements,
          _total
        ) do
-    text = String.trim(elem.text)
+    text = elem.text |> Context.admissible_text() |> String.trim()
 
     candidate = %{
       type: :centered_title,
@@ -145,7 +184,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
          _elements,
          _total
        ) do
-    text = String.trim(elem.text)
+    text = elem.text |> Context.admissible_text() |> String.trim()
     action_candidates = extract_action_candidates(text, elem, curr_ord)
     {Enum.reverse(action_candidates) ++ acc, {curr_scene, curr_ord}}
   end
@@ -178,6 +217,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
     upper = String.trim(String.upcase(text))
 
     String.ends_with?(upper, ":") or
+      Regex.match?(@insert_regex, upper) or
       Enum.any?(@printed_prefixes, &String.starts_with?(upper, &1)) or
       Enum.any?(@printed_contains, &String.contains?(upper, &1))
   end

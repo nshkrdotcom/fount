@@ -30,6 +30,8 @@ export async function reloadWorkspace(page) {
 export async function importProject(page, name, source) {
   await openWorkspace(page, '/new');
   await page.locator('input[type=file]').setInputFiles({name: `${name}.fountain`, mimeType: 'text/plain', buffer: Buffer.from(source)});
+  // LiveView assigns active refs after acknowledging the file-change event.
+  await expect(page.locator('input[type=file]')).toHaveAttribute('data-phx-active-refs', /\S+/);
   await page.getByRole('button', {name: 'Preview import'}).click();
   await expect(page.getByRole('heading', {name: `${name}.fountain`})).toBeVisible();
   await page.getByRole('button', {name: 'Open screenplay'}).click();

@@ -32,15 +32,16 @@ defmodule FountWeb.ProjectContext do
   end
 
   def card(owner, project) when is_binary(owner) and is_map(project) do
-    case load(owner, project["key"]) do
-      {:ok, context} ->
-        %{
-          project: project,
-          scene_count: context.facts.scene_count,
-          cast_count: context.facts.confirmed_cast_count,
-          source_label: context.selected.label
-        }
-
+    with {:ok, stored} <- Store.project(Fount.Repo, owner, project["id"]),
+         {:ok, current} <- Fount.Persistence.load(Fount.Repo, stored["key"]),
+         true <- current.id == stored["screenplay_id"] do
+      %{
+        project: stored,
+        scene_count: length(current.ir.scenes),
+        cast_count: map_size(current.cast),
+        source_label: current_source_label(stored)
+      }
+    else
       _ ->
         %{project: project, scene_count: nil, cast_count: nil, source_label: "Current draft"}
     end

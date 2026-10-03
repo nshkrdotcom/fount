@@ -68,8 +68,10 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
     end
   end
 
-  defp observe_opts(%{opts: opts}), do: Keyword.take(opts, [:cancellation, :run_id])
-  defp observe_opts(_), do: []
+  defp observe_opts(%{opts: opts}),
+    do: Keyword.put(Keyword.take(opts, [:cancellation, :run_id]), :retry, false)
+
+  defp observe_opts(_), do: [retry: false]
 
   defp build_batch_requests(items, eval_states, context) do
     Enum.zip_with(items, eval_states, fn item, state ->
@@ -301,6 +303,9 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
   defp deep_stringify_keys(value) when is_list(value) do
     Enum.map(value, &deep_stringify_keys/1)
   end
+
+  defp deep_stringify_keys(value) when is_atom(value) and value not in [nil, true, false],
+    do: Atom.to_string(value)
 
   defp deep_stringify_keys(value), do: value
 end

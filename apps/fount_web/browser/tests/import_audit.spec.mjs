@@ -29,6 +29,7 @@ for (const width of [1440, 390]) {
     expect(projectRunCount(key)).toBe(0);
     await openWorkspace(page, `/p/${key}/cast`);
     await expect(page.locator('.compact-character-card')).toHaveCount(0);
+    await expect(page.getByText('No reviewed people or unverified source cues are present in this source revision.', {exact: true})).toHaveCount(0);
     await expect(page.locator('#cast-cue-name option').filter({hasText: 'MIRA (70)'})).toHaveCount(1);
     await page.locator('.source-cue-group').filter({hasText: 'MIRA'}).locator('summary').first().click();
     const mira = page.locator('.source-cue-group').filter({hasText: 'MIRA'});

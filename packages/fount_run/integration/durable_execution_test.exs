@@ -341,6 +341,68 @@ defmodule FountRun.DurableExecutionIntegrationTest do
     end
   end
 
+  test "uncertain provider timeout retains reservation, fences replay and permits late acknowledgement",
+       %{repo: repo} do
+    %{run: run, context: context, root: root, request: request} =
+      fixture_run(repo, "timeout-unknown")
+
+    {:ok, _} = enqueue_write(repo, run, context, root, request)
+
+    {:ok, claim} =
+      ExecutionStore.claim(repo, run["id"], "timeout-worker", context, lease_ms: 5_000)
+
+    dispatch = %{
+      request_sha256: String.duplicate("d", 64),
+      mode: "json_text",
+      dispatch_index: 1,
+      transport_retry: 0,
+      malformed_repair: false
+    }
+
+    {:ok, op} = ExecutionStore.provider_intent(repo, claim, dispatch)
+    {:ok, :ok} = ExecutionStore.provider_dispatched(repo, claim, op)
+
+    uncertain = %{
+      "status" => "unknown",
+      "category" => "timeout",
+      "diagnostics" => %{"reason" => "timeout"},
+      "usage" => %{}
+    }
+
+    assert {:ok, row} = ExecutionStore.provider_result(repo, op, uncertain)
+    assert row["status"] == "unknown"
+    assert {:ok, _} = ExecutionStore.provider_result(repo, op, uncertain)
+
+    assert {:error, :provider_result_conflict} =
+             ExecutionStore.provider_result(
+               repo,
+               op,
+               put_in(uncertain, ["diagnostics", "reason"], "changed")
+             )
+
+    assert {:error, :ambiguous_provider_outcome} =
+             ExecutionStore.provider_dispatched(repo, claim, op)
+
+    assert [[nil]] =
+             sql(repo, "SELECT settled_quantity FROM fount_run_usage WHERE id=$1::text::uuid", [
+               row["usage_id"]
+             ])
+
+    assert {:ok, settled} =
+             ExecutionStore.provider_result(repo, op, %{
+               "status" => "ok",
+               "text" => "{}",
+               "usage" => %{}
+             })
+
+    assert settled["status"] == "succeeded"
+
+    assert [[1]] =
+             sql(repo, "SELECT settled_quantity FROM fount_run_usage WHERE id=$1::text::uuid", [
+               row["usage_id"]
+             ])
+  end
+
   test "W04 reservations are idempotent, capped and retry counters persist", %{
     repo: repo,
     url: url,
@@ -366,12 +428,23 @@ defmodule FountRun.DurableExecutionIntegrationTest do
     assert {:ok, ^op} = ExecutionStore.provider_intent(repo, claim, dispatch)
     assert {:ok, :ok} = ExecutionStore.provider_dispatched(repo, claim, op)
 
-    assert {:ok, _} =
-             ExecutionStore.provider_result(repo, op, %{
-               "status" => "error",
-               "category" => "timeout",
-               "usage" => %{}
-             })
+    failure = %{
+      "status" => "error",
+      "category" => "timeout",
+      "diagnostics" => %{"reason" => "timeout", "provider_domain" => "runtime"},
+      "usage" => %{}
+    }
+
+    assert {:ok, row} = ExecutionStore.provider_result(repo, op, failure)
+    assert row["response"] == failure
+    assert {:ok, _} = ExecutionStore.provider_result(repo, op, failure)
+
+    assert {:error, :provider_result_conflict} =
+             ExecutionStore.provider_result(
+               repo,
+               op,
+               put_in(failure, ["diagnostics", "reason"], "changed")
+             )
 
     retry_dispatch = %{
       dispatch

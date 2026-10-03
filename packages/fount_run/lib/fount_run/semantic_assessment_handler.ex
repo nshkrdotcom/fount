@@ -82,6 +82,8 @@ defmodule FountRun.SemanticAssessmentHandler do
            SemanticAssessment.plan_source(source,
              limits: envelope["semantic_request"]["limits"] || %{},
              scene_starts: get_in(envelope, ["semantic_runtime", "source", "scene_starts"]) || [],
+             literal_elements:
+               get_in(envelope, ["semantic_runtime", "source", "literal_elements"]) || [],
              metadata_ranges:
                get_in(envelope, ["semantic_runtime", "source", "metadata_ranges"]) || []
            ),
@@ -264,6 +266,7 @@ defmodule FountRun.SemanticAssessmentHandler do
            SemanticAssessment.plan_source(source["visible_source"],
              limits: request["limits"],
              scene_starts: source["scene_starts"],
+             literal_elements: source["literal_elements"] || [],
              metadata_ranges: source["metadata_ranges"]
            ),
          true <- runtime["plan"] in [nil, plan] or {:error, :semantic_checkpoint_plan_mismatch},

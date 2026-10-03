@@ -17,6 +17,8 @@ Options:
                        Optional override; defaults to system_one_sdk from Hex.
   --database-url URL   PostgreSQL URL. Overrides discovery and FOUNT_DATABASE_URL.
   --port PORT         Local HTTP port (default: 4000).
+  --semantic-assessment MODE  disabled (default) or codex. Codex requires local login;
+                       assessments run only after an explicit user action.
 
 Examples:
   ./scripts/dev.sh setup
@@ -31,7 +33,8 @@ Explicit database URLs are verified without fallback. Otherwise, the launcher
 tries PGHOST/PGPORT/PGUSER/PGPASSWORD, then discovers local PostgreSQL sockets
 and cluster ports (including 5432 and 5433). It uses existing authentication,
 never changes database roles/passwords, and rejects ambiguous server choices.
-This launcher uses development mode and deterministic Sandbox providers.
+This launcher uses development mode and Sandbox analysis. Semantic import assessment
+is disabled unless enabled with --semantic-assessment codex or the matching environment.
 Settings apply only to this script and its children, not your calling shell.
 The server stays in the foreground; press Ctrl+C to stop it.
 HELP
@@ -44,22 +47,25 @@ if (($#)) && [[ $1 != -* ]]; then action=$1; shift; fi
 sdk_path=${FOUNT_SYSTEM_ONE_SDK_PATH:-}
 database_url=${FOUNT_DATABASE_URL:-}
 port=${PORT:-4000}
+semantic_mode=${FOUNT_SEMANTIC_ASSESSMENT_MODE:-disabled}
 while (($#)); do
   case $1 in
     -h|--help) help; exit 0 ;;
-    --sdk-path|--database-url|--port)
+    --sdk-path|--database-url|--port|--semantic-assessment)
       option=$1
       (($# >= 2)) && [[ -n $2 ]] || fail "$option needs a value"
       case $option in
         --sdk-path) sdk_path=$2 ;;
         --database-url) database_url=$2 ;;
         --port) port=$2 ;;
+        --semantic-assessment) semantic_mode=$2 ;;
       esac
       shift 2 ;;
     *) fail "Unknown option: $1" ;;
   esac
 done
 case $action in help) help; exit 0 ;; setup|start|up) ;; *) fail "Unknown command: $action" ;; esac
+case $semantic_mode in disabled|codex) ;; *) fail 'Semantic assessment must be disabled or codex' ;; esac
 [[ $port =~ ^[0-9]{1,5}$ ]] || fail 'Port must be a number between 1 and 65535'
 ((10#$port >= 1 && 10#$port <= 65535)) || fail 'Port must be between 1 and 65535'
 if [[ -n $sdk_path ]]; then
@@ -73,6 +79,12 @@ fi
 
 # Process-local build/runtime inputs. Never source this script into your shell.
 export MIX_ENV=dev FOUNT_OBSERVE_MODE=sandbox
+export FOUNT_SEMANTIC_ASSESSMENT_MODE="$semantic_mode"
+if [[ $semantic_mode == codex ]]; then
+  codex_cli=${CODEX_PATH:-codex}
+  "$codex_cli" login status >/dev/null 2>&1 || fail 'Codex is unavailable or not logged in. Run codex login first.'
+  export FOUNT_CODEX_AUTH_ASSERTED=true
+fi
 export PORT="$port"
 if [[ -n $database_url ]]; then export FOUNT_DATABASE_URL="$database_url"; else unset FOUNT_DATABASE_URL; fi
 if [[ -n $sdk_path ]]; then
@@ -98,6 +110,10 @@ run() {
   fi
 }
 printf 'Fount development | SDK: %s | port: %s | Sandbox analysis\n' "${sdk_path:-Hex system_one_sdk ~> 0.6.0}" "$port"
+printf 'Semantic import assessment: %s (explicit assessment action required).\n' "$semantic_mode"
+if [[ $semantic_mode == disabled ]]; then
+  printf 'To enable Cast assessment: %s start --semantic-assessment codex\n' "$0"
+fi
 if [[ $action != start ]]; then
   run 'Fetching Elixir dependencies' mix deps.get
 fi

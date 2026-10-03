@@ -96,7 +96,7 @@ defmodule FountWorkshop.Writing.Completion do
 
     case result do
       {:error, error} ->
-        {:error, safe_provider_error(error), Enum.reverse(trace)}
+        {:error, safe_provider_error(error, opts), Enum.reverse(trace)}
 
       {:ok, response} ->
         finish_response(client, state, response, request)
@@ -133,10 +133,13 @@ defmodule FountWorkshop.Writing.Completion do
       "usage" => json_value(Map.get(response, :usage))
     }
 
-    decoded = decode_response(mode, response)
+    raw_decoded = decode_response(mode, response)
+    decoded = normalize_decoded(raw_decoded, opts)
 
     validated = validate_response(response, opts, decoded, validator)
-    validated = audited_result(state, request, decoded, validated)
+
+    validated =
+      audited_result(state, request, decoded, validated, normalization(raw_decoded, decoded))
 
     case validated do
       {:error, {:validation_audit_failed, reason}} ->
@@ -184,14 +187,32 @@ defmodule FountWorkshop.Writing.Completion do
          do: {:ok, object}
   end
 
-  defp audited_result(state, request, decoded, validated) do
-    case audit_validation(state, request, decoded, validated) do
+  defp normalize_decoded({:ok, object} = decoded, opts) do
+    case Keyword.get(opts, :decoded_normalizer) do
+      callback when is_function(callback, 1) -> callback.(object)
+      nil -> decoded
+    end
+  end
+
+  defp normalize_decoded(decoded, _opts), do: decoded
+
+  defp normalization({:ok, original}, {:ok, normalized}) when original != normalized,
+    do: %{
+      "source" => "trusted_source_evidence_materialization",
+      "original_sha256" => hash(Jason.encode!(original)),
+      "normalized_sha256" => hash(Jason.encode!(normalized))
+    }
+
+  defp normalization(_, _), do: nil
+
+  defp audited_result(state, request, decoded, validated, normalization) do
+    case audit_validation(state, request, decoded, validated, normalization) do
       :ok -> validated
       {:error, reason} -> {:error, {:validation_audit_failed, reason}}
     end
   end
 
-  defp audit_validation(state, request, decoded, validated) do
+  defp audit_validation(state, request, decoded, validated, normalization) do
     if Keyword.get(state.opts, :audit_validation, false) do
       result = %{
         "validator_version" => Keyword.fetch!(state.opts, :validator_version),
@@ -203,6 +224,11 @@ defmodule FountWorkshop.Writing.Completion do
       }
 
       result = Map.merge(result, validation_diagnostics(state.opts, decoded))
+
+      result =
+        if normalization,
+          do: Map.put(result, "evidence_normalization", normalization),
+          else: result
 
       dispatch_hook(state.opts, :validation, %{
         request_sha256: hash(request),
@@ -327,7 +353,11 @@ defmodule FountWorkshop.Writing.Completion do
   end
 
   defp record_dispatch_result(client, request, options, state, dispatch, result) do
-    case dispatch_hook(state.opts, :after, Map.put(dispatch, :result, dispatch_result(result))) do
+    case dispatch_hook(
+           state.opts,
+           :after,
+           Map.put(dispatch, :result, dispatch_result(result, state.opts))
+         ) do
       :ok -> maybe_transport_retry(client, request, options, state, result)
       {:error, reason} -> {:error, reason}
     end
@@ -336,7 +366,8 @@ defmodule FountWorkshop.Writing.Completion do
   defp maybe_transport_retry(client, request, options, state, {:error, error} = result) do
     limit = Keyword.get(state.opts, :transient_retries, 0)
 
-    if transient_error?(error) and state.transport_retry < limit do
+    if transient_error?(error) and not uncertain_timeout?(error, state.opts) and
+         state.transport_retry < limit do
       request_completion(client, request, options, %{
         state
         | transport_retry: state.transport_retry + 1
@@ -348,8 +379,13 @@ defmodule FountWorkshop.Writing.Completion do
 
   defp maybe_transport_retry(_client, _request, _options, _state, result), do: result
 
-  defp transient_error?(%Inference.Error{category: category}),
-    do: category in [:timeout, :rate_limited, :adapter_exception, :provider_error]
+  defp transient_error?(%Inference.Error{category: category} = error) do
+    diagnostics = provider_diagnostics(error)
+
+    category in [:timeout, :rate_limited, :adapter_exception, :provider_error] and
+      diagnostics["local_code"] != "executable_not_found" and
+      diagnostics["http_status"] not in [400, 401, 403, 404, 422]
+  end
 
   defp dispatch_hook(opts, phase, payload) do
     case Keyword.get(opts, :dispatch_hook) do
@@ -359,7 +395,7 @@ defmodule FountWorkshop.Writing.Completion do
     end
   end
 
-  defp dispatch_result({:ok, response}) do
+  defp dispatch_result({:ok, response}, _opts) do
     %{
       "status" => "ok",
       "id" => Map.get(response, :id),
@@ -372,8 +408,55 @@ defmodule FountWorkshop.Writing.Completion do
     }
   end
 
-  defp dispatch_result({:error, %Inference.Error{category: category}}),
-    do: %{"status" => "error", "category" => to_string(category)}
+  defp dispatch_result({:error, %Inference.Error{category: category} = error}, opts),
+    do: %{
+      "status" => if(uncertain_timeout?(error, opts), do: "unknown", else: "error"),
+      "category" => to_string(category),
+      "diagnostics" => provider_diagnostics(error)
+    }
+
+  # Keep queryable causes, never free-form provider messages, stderr, native
+  # error structs or arbitrary metadata that may contain source or credentials.
+  defp provider_diagnostics(%Inference.Error{} = error) do
+    metadata = error.metadata
+
+    remote =
+      case Jason.decode(error.message) do
+        {:ok, object} when is_map(object) -> object
+        _ -> %{}
+      end
+
+    %{
+      "reason" => safe_error_identifier(error.reason),
+      "provider_kind" => safe_error_identifier(metadata[:provider_error_kind]),
+      "provider_domain" => safe_error_identifier(metadata[:provider_error_domain]),
+      "provider_code" => safe_error_identifier(get_in(remote, ["error", "code"])),
+      "parameter" => safe_error_identifier(get_in(remote, ["error", "param"])),
+      "http_status" => safe_error_integer(remote["status"]),
+      "exit_code" => safe_error_integer(metadata[:provider_exit_code]),
+      "local_code" =>
+        if(
+          String.contains?(error.message, "cannot execute") and
+            String.contains?(error.message, "No such file or directory"),
+          do: "executable_not_found",
+          else: nil
+        )
+    }
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  defp safe_error_identifier(value) when is_atom(value) and not is_nil(value),
+    do: safe_error_identifier(Atom.to_string(value))
+
+  defp safe_error_identifier(value) when is_binary(value),
+    do: if(byte_size(value) <= 120 and Regex.match?(~r/\A[a-zA-Z0-9_.-]+\z/, value), do: value)
+
+  defp safe_error_identifier(_), do: nil
+
+  defp safe_error_integer(value) when is_integer(value) and value >= 0 and value <= 999,
+    do: value
+
+  defp safe_error_integer(_), do: nil
 
   defp json_value(value) when is_map(value) do
     Map.new(value, fn {key, item} -> {to_string(key), json_value(item)} end)
@@ -382,6 +465,17 @@ defmodule FountWorkshop.Writing.Completion do
   defp json_value(value) when is_list(value), do: Enum.map(value, &json_value/1)
   defp json_value(value) when is_atom(value) and not is_nil(value), do: Atom.to_string(value)
   defp json_value(value), do: value
+
+  defp uncertain_timeout?(%Inference.Error{category: :timeout}, opts),
+    do: Keyword.get(opts, :uncertain_transport_timeout, false)
+
+  defp uncertain_timeout?(_, _opts), do: false
+
+  defp safe_provider_error(error, opts) do
+    if uncertain_timeout?(error, opts),
+      do: :ambiguous_provider_outcome,
+      else: safe_provider_error(error)
+  end
 
   defp safe_provider_error(%Inference.Error{category: category})
        when category in [

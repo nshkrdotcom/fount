@@ -1,7 +1,7 @@
 defmodule FountWorkshop.SemanticAssessment do
   @moduledoc "Host-neutral SI02 completion bridge through the existing Inference/ASM contracts."
 
-  alias Fount.Intelligence.{ImportAssessment, ImportCueDecisions, ImportReview}
+  alias Fount.Intelligence.{ImportAssessment, ImportCompletion, ImportCueDecisions, ImportReview}
   alias FountWorkshop.Writing.Completion
 
   @model "gpt-6.1-sol"
@@ -18,7 +18,7 @@ defmodule FountWorkshop.SemanticAssessment do
   def reasoning_effort, do: @effort
 
   def build_client(opts \\ []) do
-    cli = Keyword.get(opts, :cli_path, "codex")
+    cli = resolve_executable(Keyword.get(opts, :cli_path, "codex"))
 
     with :ok <- exact_policy(opts),
          {:ok, client} <-
@@ -27,11 +27,18 @@ defmodule FountWorkshop.SemanticAssessment do
              provider: :codex,
              model: @model,
              adapter_opts: [
-               query_opts: [model: @model, reasoning_effort: @effort, cli_path: cli],
+               query_opts: [
+                 model: @model,
+                 reasoning_effort: @effort,
+                 cli_path: cli,
+                 stream_timeout_ms: 600_000,
+                 transport_timeout_ms: 600_000
+               ],
                session_opts: [
                  provider: :codex,
                  model: @model,
                  reasoning_effort: @effort,
+                 transport_timeout_ms: 600_000,
                  cli_path: cli
                ]
              ],
@@ -44,7 +51,7 @@ defmodule FountWorkshop.SemanticAssessment do
 
   @doc "Validates the configured lane without dispatching a provider request."
   def preflight(opts \\ []) do
-    cli = Keyword.get(opts, :cli_path, "codex")
+    cli = resolve_executable(Keyword.get(opts, :cli_path, "codex"))
 
     with :ok <- exact_policy(opts),
          {:ok, preflight} <-
@@ -73,8 +80,9 @@ defmodule FountWorkshop.SemanticAssessment do
 
   def extract(client, chunk, binding, opts \\ []) do
     opts =
-      Keyword.put(
-        opts,
+      opts
+      |> Keyword.put(:decoded_normalizer, &normalize_extraction(&1, chunk, binding))
+      |> Keyword.put(
         :validation_diagnostics,
         &ImportCueDecisions.diagnostics(&1, chunk, binding)
       )
@@ -84,7 +92,7 @@ defmodule FountWorkshop.SemanticAssessment do
     case Completion.complete(
            client,
            prompt,
-           ImportAssessment.schema(),
+           ImportCompletion.schema(chunk, binding),
            &ImportAssessment.validate_chunk(&1, chunk, binding),
            completion_opts(opts, "semantic_import_chunk")
          ) do
@@ -118,7 +126,7 @@ defmodule FountWorkshop.SemanticAssessment do
     case Completion.complete(
            client,
            ImportAssessment.review_prompt(chunk, binding, proposed),
-           ImportAssessment.schema(),
+           ImportCompletion.schema(chunk, binding),
            &ImportAssessment.validate_chunk(&1, chunk, binding),
            completion_opts(opts, "semantic_import_review")
          ) do
@@ -136,6 +144,11 @@ defmodule FountWorkshop.SemanticAssessment do
       {:error, reason, review_trace} ->
         {:error, reason, trace ++ review_trace}
     end
+  end
+
+  defp normalize_extraction(object, chunk, binding) do
+    with {:ok, expanded} <- ImportCompletion.expand(object, chunk, binding),
+         do: ImportAssessment.ground_chunk(expanded, chunk, binding)
   end
 
   def reconcile(client, chunk_results, opts \\ []) do
@@ -204,6 +217,8 @@ defmodule FountWorkshop.SemanticAssessment do
       name: name,
       inference_options: [model: @model, options: [reasoning_effort: @effort]],
       decode_repairs: 1,
+      uncertain_transport_timeout: true,
+      force_json_text: Keyword.get(opts, :force_json_text, false),
       max_context_bytes: Keyword.get(opts, :max_context_bytes, 100_000),
       budget: Keyword.get(opts, :budget),
       dispatch_hook: Keyword.get(opts, :dispatch_hook),
@@ -211,6 +226,7 @@ defmodule FountWorkshop.SemanticAssessment do
       validator_version: ImportAssessment.schema_version(),
       expected_model: @model,
       validation_diagnostics: Keyword.get(opts, :validation_diagnostics),
+      decoded_normalizer: Keyword.get(opts, :decoded_normalizer),
       transient_retries: Keyword.get(opts, :transient_retries, 0),
       reserved_cost_microunits: Keyword.get(opts, :reserved_cost_microunits),
       currency: Keyword.get(opts, :currency)
@@ -231,6 +247,8 @@ defmodule FountWorkshop.SemanticAssessment do
       do: File.regular?(path),
       else: not is_nil(System.find_executable(path))
   end
+
+  defp resolve_executable(path), do: System.find_executable(path) || path
 
   defp auth_available?(runtime_auth) do
     metadata = ASM.RuntimeAuth.to_map(runtime_auth)

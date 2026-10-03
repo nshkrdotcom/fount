@@ -13,7 +13,8 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "semantic_import_v2"
+      "const": "semantic_import_v2",
+      "type": "string"
     },
     "chunk_id": {
       "type": "string",
@@ -79,7 +80,8 @@
                   "excluded_content",
                   "unsupported_scope",
                   "insufficient_evidence"
-                ]
+                ],
+                "type": "string"
               }
             }
           }
@@ -155,7 +157,8 @@
             "spelling_variant",
             "possible_same_person",
             "possible_same_place"
-          ]
+          ],
+          "type": "string"
         },
         "evidence": {
           "type": "array",
@@ -193,7 +196,8 @@
             "prop",
             "organization",
             "unknown"
-          ]
+          ],
+          "type": "string"
         },
         "label": {
           "type": "string",
@@ -212,7 +216,8 @@
             "supported",
             "uncertain",
             "unresolved"
-          ]
+          ],
+          "type": "string"
         },
         "confidence": {
           "anyOf": [
@@ -268,7 +273,8 @@
             "location_heading",
             "location_reference",
             "unknown"
-          ]
+          ],
+          "type": "string"
         },
         "literal_element_id": {
           "anyOf": [
@@ -287,7 +293,8 @@
             "supported",
             "uncertain",
             "unresolved"
-          ]
+          ],
+          "type": "string"
         },
         "evidence": {
           "type": "array",
@@ -419,7 +426,8 @@
             "supported",
             "uncertain",
             "unresolved"
-          ]
+          ],
+          "type": "string"
         },
         "evidence": {
           "type": "array",
@@ -468,7 +476,8 @@
             "conflicting_evidence",
             "excluded_content",
             "unsupported_scope"
-          ]
+          ],
+          "type": "string"
         },
         "explanation": {
           "type": "string",
@@ -498,7 +507,8 @@
             "character",
             "non_character",
             "unresolved"
-          ]
+          ],
+          "type": "string"
         },
         "entity_id": {
           "anyOf": [
@@ -521,7 +531,8 @@
             "ambiguous_identity",
             "ambiguous_role",
             "insufficient_evidence"
-          ]
+          ],
+          "type": "string"
         },
         "evidence": {
           "type": "array",

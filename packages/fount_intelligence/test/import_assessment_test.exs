@@ -1,7 +1,61 @@
 defmodule Fount.Intelligence.ImportAssessmentTest do
   use ExUnit.Case, async: true
 
-  alias Fount.Intelligence.ImportAssessment
+  alias Fount.Intelligence.{ImportAssessment, ImportCompletion}
+
+  test "native extraction and reconciliation enum nodes have explicit JSON Schema types" do
+    Enum.each(
+      [ImportAssessment.schema(), ImportAssessment.reconciliation_schema()],
+      &assert_native_types/1
+    )
+  end
+
+  defp assert_native_types(node) when is_map(node) do
+    if Map.has_key?(node, "enum") or Map.has_key?(node, "const"),
+      do: assert(Map.has_key?(node, "type"))
+
+    Enum.each(Map.values(node), &assert_native_types/1)
+  end
+
+  defp assert_native_types(node) when is_list(node), do: Enum.each(node, &assert_native_types/1)
+  defp assert_native_types(_), do: :ok
+
+  test "dialogue-heavy sources budget serialized cues, schema, review and repair overhead" do
+    source =
+      "INT. CAFÉ - DAY\r\n\r\n" <>
+        String.duplicate("MÁRIA\r\n" <> String.duplicate("Hello. ", 8) <> "\r\n\r\n", 1_800)
+
+    screenplay =
+      source |> Fount.parse!() |> Fount.Screenplay.from_document(cast_resolution: :manual)
+
+    {:ok, descriptor} = ImportAssessment.source_descriptor(screenplay)
+    assert byte_size(source) > 100_000
+
+    {:ok, plan} =
+      ImportAssessment.plan_source(source,
+        literal_elements: descriptor["literal_elements"],
+        scene_starts: descriptor["scene_starts"]
+      )
+
+    assert plan["chunk_count"] > 3
+
+    assert plan["chunks"]
+           |> Enum.map_join(fn chunk ->
+             chunk["spans"] |> Enum.reject(& &1["context_only"]) |> Enum.map_join(& &1["text"])
+           end) == source
+
+    binding = %{"literal_elements" => descriptor["literal_elements"], "limits" => plan["limits"]}
+
+    Enum.each(plan["chunks"], fn chunk ->
+      schema_bytes =
+        byte_size(Jason.encode!(ImportCompletion.schema(chunk, binding)))
+
+      assert byte_size(ImportAssessment.extraction_prompt(chunk, binding)) + schema_bytes + 24_000 <=
+               100_000
+
+      assert ImportAssessment.extraction_prompt(chunk, binding) |> String.valid?()
+    end)
+  end
 
   test "chunk planning preserves every UTF-8 source byte and marks overlap context-only" do
     source = String.duplicate("INT. CAFÉ – NIGHT\nMÁRIA enters.\n", 20)
@@ -31,6 +85,33 @@ defmodule Fount.Intelligence.ImportAssessmentTest do
                &is_nil(&1["byte_start"])
              )
     end)
+  end
+
+  test "unique exact quotes bind prose ranges locally while ambiguity and hidden evidence remain rejected" do
+    {:ok, plan} = ImportAssessment.plan_source("A MÁRIA enters.\n")
+    [chunk] = plan["chunks"]
+    original = valid_result(chunk, "MÁRIA")
+
+    wrong =
+      put_in(original, ["entities", Access.at(0), "evidence", Access.at(0), "byte_start"], 0)
+
+    assert {:error, :invalid_entity} = ImportAssessment.validate_chunk(wrong, chunk)
+    assert {:ok, grounded} = ImportAssessment.ground_chunk(wrong, chunk, %{})
+    assert grounded == original
+    assert :ok = ImportAssessment.validate_chunk(grounded, chunk)
+
+    for source <- ["MIRA MIRA\n", "aaaaa\n", "/* MIRA */\n"] do
+      {:ok, plan} = ImportAssessment.plan_source(source)
+      [chunk] = plan["chunks"]
+      quote = if source == "aaaaa\n", do: "aaa", else: "MIRA"
+      object = valid_result(chunk, quote)
+
+      wrong =
+        put_in(object, ["entities", Access.at(0), "evidence", Access.at(0), "byte_start"], 1)
+
+      assert {:ok, ^wrong} = ImportAssessment.ground_chunk(wrong, chunk, %{})
+      assert {:error, :invalid_entity} = ImportAssessment.validate_chunk(wrong, chunk)
+    end
   end
 
   test "scene-aware planning keeps ordinary scenes whole and splits only an oversized scene" do

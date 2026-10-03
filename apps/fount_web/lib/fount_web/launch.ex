@@ -71,6 +71,7 @@ defmodule FountWeb.Launch do
            ImportAssessment.plan_source(descriptor["visible_source"],
              limits: ImportAssessment.default_limits(),
              scene_starts: descriptor["scene_starts"] || [],
+             literal_elements: descriptor["literal_elements"] || [],
              metadata_ranges: descriptor["metadata_ranges"] || []
            ),
          {:ok, context} <- FountWeb.Actors.owner_context(owner_id, root.id) do

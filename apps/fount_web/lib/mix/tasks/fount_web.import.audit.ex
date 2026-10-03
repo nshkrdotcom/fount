@@ -119,7 +119,8 @@ defmodule Mix.Tasks.FountWeb.Import.Audit do
         """
         SELECT pr.id::text AS request_id,pr.run_id::text,pr.step_id::text,s.stage,pr.status,
                pr.request_snapshot->>'purpose' AS purpose,pr.request_snapshot->>'model' AS requested_model,
-               pr.response->>'model' AS returned_model,pr.error_category,pr.validation_result,
+               pr.response->>'model' AS returned_model,pr.error_category,
+               pr.response->'diagnostics' AS transport_error,pr.validation_result,
                pr.dispatched_at::text,pr.responded_at::text,pr.usage,pr.response,pr.request_snapshot
         FROM fount_run_provider_requests pr
         JOIN fount_run_steps s ON s.id=pr.step_id
@@ -206,9 +207,16 @@ defmodule Mix.Tasks.FountWeb.Import.Audit do
   end
 
   defp response_cue_decision(object, id) when is_map(object) do
-    case object["cue_decisions"] do
-      rows when is_list(rows) -> Enum.find(rows, &(is_map(&1) and &1["literal_element_id"] == id))
-      _ -> nil
+    case {object["cue_classifications"], object["cue_decisions"]} do
+      {classifications, _} when is_map(classifications) ->
+        if Map.has_key?(classifications, id),
+          do: %{"literal_element_id" => id, "classification" => classifications[id]}
+
+      {_, rows} when is_list(rows) ->
+        Enum.find(rows, &(is_map(&1) and &1["literal_element_id"] == id))
+
+      _ ->
+        nil
     end
   end
 

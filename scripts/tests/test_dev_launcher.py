@@ -29,18 +29,19 @@ class DevLauncherTests(unittest.TestCase):
         stub = '''#!/usr/bin/env python3
 import json,os,sys
 with open(os.environ['DEV_TEST_LOG'],'a') as out:
- out.write(json.dumps(dict(tool=os.path.basename(sys.argv[0]),args=sys.argv[1:],cwd=os.getcwd(),sdk=os.environ.get('FOUNT_SYSTEM_ONE_SDK_PATH'),mode=os.environ.get('MIX_ENV'),observe=os.environ.get('FOUNT_OBSERVE_MODE'),port=os.environ.get('PORT'),database=os.environ.get('FOUNT_DATABASE_URL'),package=os.environ.get('FOUNT_PACKAGE_BUILD')))+'\\n')
+ out.write(json.dumps(dict(tool=os.path.basename(sys.argv[0]),args=sys.argv[1:],cwd=os.getcwd(),sdk=os.environ.get('FOUNT_SYSTEM_ONE_SDK_PATH'),mode=os.environ.get('MIX_ENV'),observe=os.environ.get('FOUNT_OBSERVE_MODE'),port=os.environ.get('PORT'),database=os.environ.get('FOUNT_DATABASE_URL'),package=os.environ.get('FOUNT_PACKAGE_BUILD'),semantic=os.environ.get('FOUNT_SEMANTIC_ASSESSMENT_MODE'),auth=os.environ.get('FOUNT_CODEX_AUTH_ASSERTED')))+'\\n')
+if os.path.basename(sys.argv[0])=='codex' and os.environ.get('DEV_TEST_AUTH_FAIL'): sys.exit(1)
 if sys.argv[1:]==['deps.get'] and os.environ.get('DEV_TEST_FAIL'): sys.exit(7)
 if sys.argv[1:3]==['run','--no-start']:
  if os.environ.get('DEV_TEST_DB_FAIL'): sys.exit(6)
  with open(sys.argv[-1],'w') as out: out.write(os.environ.get('FOUNT_DATABASE_URL','ecto://fixture@localhost:5433/fount_dev'))
 '''
-        for tool in ('mix', 'npm'):
+        for tool in ('mix', 'npm', 'codex'):
             p = bindir / tool
             p.write_text(stub)
             p.chmod(0o755)
         self.env = {**os.environ, 'PATH': str(bindir)+os.pathsep+os.environ['PATH'], 'DEV_TEST_LOG': str(self.log), 'MIX_ENV': 'prod', 'FOUNT_PACKAGE_BUILD': '1', 'FOUNT_OBSERVE_MODE': 'system_one'}
-        for key in ('FOUNT_SYSTEM_ONE_SDK_PATH', 'FOUNT_DATABASE_URL', 'PORT'):
+        for key in ('FOUNT_SYSTEM_ONE_SDK_PATH', 'FOUNT_DATABASE_URL', 'PORT', 'FOUNT_SEMANTIC_ASSESSMENT_MODE', 'FOUNT_CODEX_AUTH_ASSERTED', 'CODEX_PATH'):
             self.env.pop(key, None)
 
     def run_script(self, *args):
@@ -128,3 +129,19 @@ if sys.argv[1:3]==['run','--no-start']:
         p = self.run_script('start', '--database-url', 'ecto://localhost/cli_dev')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(all(x['database']=='ecto://localhost/cli_dev' for x in self.records()))
+
+    def test_explicit_semantic_mode_checks_login_and_enables_controls_without_inference(self):
+        p = self.run_script('start', '--semantic-assessment', 'codex')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        r = self.records()
+        self.assertEqual((r[0]['tool'], r[0]['args']), ('codex', ['login', 'status']))
+        self.assertTrue(all(x['semantic'] == 'codex' for x in r))
+        self.assertTrue(all(x['auth'] == 'true' for x in r[1:]))
+        self.assertEqual(r[-1]['args'], ['phx.server'])
+
+    def test_semantic_mode_fails_actionably_without_login(self):
+        self.env['DEV_TEST_AUTH_FAIL'] = '1'
+        p = self.run_script('start', '--semantic-assessment', 'codex')
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('codex login', p.stderr)
+        self.assertEqual(len(self.records()), 1)

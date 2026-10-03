@@ -2979,8 +2979,11 @@ defmodule FountWeb.ProjectToolsLive do
           </article>
         </div>
 
-        <p :if={@characters == [] && !Map.get(@semantic, :error)} class="empty-copy">
-          No reviewed or literal character cues are present in this source revision.
+        <p
+          :if={@characters == [] && @cue_groups == [] && !Map.get(@semantic, :error)}
+          class="empty-copy"
+        >
+          No reviewed people or unverified source cues are present in this source revision.
         </p>
 
         <section :if={@cast_rename_preview} class="card creative-review">

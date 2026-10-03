@@ -211,7 +211,8 @@ defmodule FountRun.ExecutionStore do
     attrs = provider_result_attrs(result)
 
     cond do
-      row["status"] in ["dispatched", "unknown"] ->
+      row["status"] == "dispatched" or
+          (row["status"] == "unknown" and attrs.status != "unknown") ->
         save_provider_result(repo, row, operation_id, result, attrs)
 
       matching_provider_result?(row, result, attrs) ->
@@ -223,13 +224,20 @@ defmodule FountRun.ExecutionStore do
   end
 
   defp provider_result_attrs(result) do
-    status = if result["status"] == "ok", do: "succeeded", else: "failed"
-    response = if status == "succeeded", do: result, else: nil
+    status =
+      case result["status"] do
+        "ok" -> "succeeded"
+        "unknown" -> "unknown"
+        _ -> "failed"
+      end
+
+    response =
+      if status == "succeeded" or is_map(result["diagnostics"]), do: result, else: nil
 
     %{
       status: status,
       response: response,
-      error_category: if(status == "failed", do: result["category"]),
+      error_category: if(status != "succeeded", do: result["category"]),
       fingerprint: if(response, do: CanonicalJSON.hash(response)),
       usage: result["usage"] || %{}
     }
@@ -800,6 +808,7 @@ defmodule FountRun.ExecutionStore do
     {"estimated", cost, currency}
   end
 
+  defp settle_usage_locked(_repo, _usage_id, %{"status" => "unknown"}), do: :ok
   defp settle_usage_locked(_repo, nil, _result), do: :ok
 
   defp settle_usage_locked(repo, usage_id, result) do

@@ -1,6 +1,7 @@
 defmodule Fount.Intelligence.Pipelines.Questions.Cast do
   @moduledoc """
   Pre-compiled System One questions for cast classification.
+  Decouples role, physical presence, and dialogue delivery mode.
   """
 
   alias Fount.Observe.Question
@@ -31,9 +32,16 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
            {"ambiguous", "Context is insufficient or contradictory to determine role."}
          ]
        )},
-      {"physical",
-       Question.noul(
-         "Is the named entity physically present in the physical scene location (not a voice-over, off-screen telephone voice, or mental memory)?"
+      {"presence",
+       Question.choice(
+         "Is the named entity physically present in the immediate scene setting/location (in the room or physical space of action, regardless of whether speaking on-camera or off-camera)?",
+         [
+           {"present",
+            "The character is physically situated in the immediate scene room/location."},
+           {"absent",
+            "The character is absent from the immediate scene location (e.g. remote phone/radio voice, external voice-over narrator, memory)."},
+           {"unknown", "Scene context is insufficient to determine physical presence."}
+         ]
        )},
       {"delivery",
        Question.choice(
@@ -42,7 +50,9 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
            {"direct", "Spoken directly aloud within the scene."},
            {"off_screen", "Spoken off-screen by someone nearby (O.S.)."},
            {"voice_over", "Spoken as voice-over or narration (V.O.)."},
-           {"filtered", "Transmitted via telephone, radio, or electronic speaker filter."}
+           {"filtered", "Transmitted via telephone, radio, or electronic speaker filter."},
+           {"unknown",
+            "Dialogue delivery mode is unknown, ambiguous, or candidate is not speaking dialogue."}
          ]
        )}
     ]
@@ -52,6 +62,7 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
   def candidate_questions(candidate) do
     [
       {"role", role_question(candidate)},
+      {"presence", presence_question(candidate)},
       {"physical", physical_question(candidate)},
       {"delivery", delivery_question(candidate)}
     ]
@@ -80,12 +91,27 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
     ])
   end
 
-  @doc "Builds physical presence question for candidate."
+  @doc "Builds physical presence choice question for candidate."
+  def presence_question(candidate) do
+    text = candidate_text(candidate)
+
+    prompt =
+      "Is '#{text}' physically present in the immediate scene setting/location (in the room or physical space of action, regardless of whether speaking on-camera or off-camera)?"
+
+    Question.choice(prompt, [
+      {"present", "The character is physically situated in the immediate scene room/location."},
+      {"absent",
+       "The character is absent from the immediate scene location (e.g. remote phone/radio voice, external voice-over narrator, memory)."},
+      {"unknown", "Scene context is insufficient to determine physical presence."}
+    ])
+  end
+
+  @doc "Builds backward-compatible physical question (noul) for candidate."
   def physical_question(candidate) do
     text = candidate_text(candidate)
 
     prompt =
-      "Is '#{text}' physically present in the scene location (not a voice-over, off-screen telephone voice, or memory)?"
+      "Is '#{text}' physically present in the immediate scene location (in the physical room or setting where action occurs, not a remote telephone/radio caller or voice-over narrator)?"
 
     Question.noul(prompt)
   end
@@ -100,25 +126,28 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
       {"direct", "Spoken directly aloud within the scene."},
       {"off_screen", "Spoken off-screen by someone nearby (O.S.)."},
       {"voice_over", "Spoken as voice-over or narration (V.O.)."},
-      {"filtered", "Transmitted via telephone, radio, or electronic speaker filter."}
+      {"filtered", "Transmitted via telephone, radio, or electronic speaker filter."},
+      {"unknown",
+       "Dialogue delivery mode is unknown, ambiguous, or candidate is not speaking dialogue."}
     ])
   end
 
-  @doc "Builds pack questions mapped by candidate ID prefix (e.g. c_123__role)."
+  @doc "Builds pack questions mapped strictly by candidate ID prefix (e.g. c_123__role)."
   def pack_questions(candidates) when is_list(candidates) do
     Enum.flat_map(candidates, fn c ->
       id = candidate_id(c)
 
       [
         {"#{id}__role", role_question(c)},
+        {"#{id}__presence", presence_question(c)},
         {"#{id}__physical", physical_question(c)},
         {"#{id}__delivery", delivery_question(c)}
       ]
     end)
   end
 
-  defp candidate_id(%{id: id}), do: id
-  defp candidate_id(%{"id" => id}), do: id
+  defp candidate_id(%{id: id}), do: to_string(id)
+  defp candidate_id(%{"id" => id}), do: to_string(id)
   defp candidate_id(_), do: "unknown"
 
   defp candidate_text(%{text: t}) when is_binary(t), do: t
@@ -142,7 +171,7 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
   @doc "Returns the static fingerprint of the question suite."
   def fingerprint do
     questions()
-    |> Enum.map(fn {key, q} -> {key, Question.specification(q)} end)
+    |> Map.new(fn {key, q} -> {to_string(key), Question.specification(q)} end)
     |> CanonicalJSON.hash()
   end
 end

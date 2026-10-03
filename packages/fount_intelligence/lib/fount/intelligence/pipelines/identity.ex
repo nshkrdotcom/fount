@@ -531,7 +531,13 @@ defmodule Fount.Intelligence.Pipelines.Identity do
       if Map.get(pair, :explicit_alias?, false), do: %{pair | co_occurring: false}, else: pair
 
     if match?(
-         %{choice: choice} when choice in ["distinct_different", :distinct_different],
+         %{choice: choice}
+         when choice in [
+                "distinct_different",
+                :distinct_different,
+                "distinct_people",
+                :distinct_people
+              ],
          rel_ans
        ) and
          not match?(%{noul: n} when n >= 0.85, same_person_ans),
@@ -563,14 +569,22 @@ defmodule Fount.Intelligence.Pipelines.Identity do
   defp resolve_by_choice(:distinct_different, _co_occ, _hyp), do: :distinct_different
   defp resolve_by_choice(_other, _co_occ, _hyp), do: :ambiguous
 
-  defp normalize_choice_atom(choice) when is_atom(choice), do: choice
+  defp normalize_choice_atom(choice) when is_atom(choice) do
+    case choice do
+      :same_person -> :identical
+      :distinct_people -> :distinct_different
+      other -> other
+    end
+  end
 
   defp normalize_choice_atom(choice) when is_binary(choice) do
     case String.downcase(String.trim(choice)) do
       "identical" -> :identical
+      "same_person" -> :identical
       "temporal_version" -> :temporal_version
       "family_relative" -> :family_relative
       "distinct_different" -> :distinct_different
+      "distinct_people" -> :distinct_different
       _ -> :ambiguous
     end
   end
@@ -601,7 +615,9 @@ defmodule Fount.Intelligence.Pipelines.Identity do
       u2 = String.upcase(String.trim(c2.display_name))
 
       if numbered_role_mismatch?(u1, u2) do
-        MapSet.put(acc, order_pair(c1.display_name, c2.display_name))
+        acc
+        |> MapSet.put(order_pair(c1.display_name, c2.display_name))
+        |> MapSet.put(order_pair(c1.entity_id, c2.entity_id))
       else
         acc
       end
@@ -634,7 +650,8 @@ defmodule Fount.Intelligence.Pipelines.Identity do
 
   defp members_cannot_link?(m_a, b_members, cannot_link) do
     Enum.any?(b_members, fn m_b ->
-      MapSet.member?(cannot_link, order_pair(m_a.display_name, m_b.display_name))
+      MapSet.member?(cannot_link, order_pair(m_a.display_name, m_b.display_name)) or
+        MapSet.member?(cannot_link, order_pair(m_a.entity_id, m_b.entity_id))
     end)
   end
 

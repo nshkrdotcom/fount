@@ -1,6 +1,7 @@
 defmodule Fount.Intelligence.Pipelines.Questions.Identity do
   @moduledoc """
   Pre-compiled System One questions for character identity, alias, and relationship verification.
+  Addresses provisional character entity IDs and scene contexts.
   """
 
   alias Fount.Observe.Question
@@ -22,24 +23,92 @@ defmodule Fount.Intelligence.Pipelines.Questions.Identity do
        Question.choice(
          "What is the identity relationship between these two character designations?",
          [
-           {"identical",
+           {"same_person",
             "The exact same character referred to by full name, nickname, or abbreviation."},
+           {"distinct_people",
+            "Completely separate, distinct characters or different members of a generic group."},
            {"temporal_version",
             "The same character portrayed at a different age or point in time (e.g. Young Evan vs Evan)."},
            {"family_relative",
             "Relatives or family members sharing a surname or household (e.g. Evan Ward vs Dr. Ward)."},
-           {"distinct_different",
-            "Completely separate, distinct characters or different members of a generic group."},
            {"ambiguous", "Context is insufficient or contradictory to determine relationship."}
          ]
        )}
     ]
   end
 
+  @doc "Returns pair-specific questions for a proposed candidate pair."
+  def pair_questions(pair) when is_map(pair) do
+    [
+      {"same_person", same_person_question(pair)},
+      {"relationship", relationship_question(pair)}
+    ]
+  end
+
+  @doc "Builds same_person question for a pair."
+  def same_person_question(pair) when is_map(pair) do
+    name_a = pair_char_name(pair, :char_a, "A")
+    name_b = pair_char_name(pair, :char_b, "B")
+    id_a = pair_char_id(pair, :char_a, "1")
+    id_b = pair_char_id(pair, :char_b, "2")
+
+    prompt =
+      "Do provisional entity [#{id_a}] '#{name_a}' and provisional entity [#{id_b}] '#{name_b}' refer to the exact same dramatic person/individual?"
+
+    Question.noul(prompt)
+  end
+
+  @doc "Builds relationship question for a pair."
+  def relationship_question(pair) when is_map(pair) do
+    name_a = pair_char_name(pair, :char_a, "A")
+    name_b = pair_char_name(pair, :char_b, "B")
+    id_a = pair_char_id(pair, :char_a, "1")
+    id_b = pair_char_id(pair, :char_b, "2")
+
+    prompt =
+      "What is the identity relationship between provisional entity [#{id_a}] '#{name_a}' and provisional entity [#{id_b}] '#{name_b}'?"
+
+    Question.choice(prompt, [
+      {"same_person",
+       "The exact same character referred to by full name, nickname, or abbreviation."},
+      {"distinct_people",
+       "Completely separate, distinct characters or different members of a generic group."},
+      {"temporal_version",
+       "The same character portrayed at a different age or point in time (e.g. Young Evan vs Evan)."},
+      {"family_relative",
+       "Relatives or family members sharing a surname or household (e.g. Evan Ward vs Dr. Ward)."},
+      {"ambiguous", "Context is insufficient or contradictory to determine relationship."}
+    ])
+  end
+
+  @doc "Builds pack questions mapped strictly by pair ID prefix (e.g. pair_123__same_person)."
+  def pack_questions(pairs) when is_list(pairs) do
+    Enum.flat_map(pairs, fn p ->
+      pair_id = to_string(p.id)
+
+      [
+        {"#{pair_id}__same_person", same_person_question(p)},
+        {"#{pair_id}__relationship", relationship_question(p)}
+      ]
+    end)
+  end
+
+  defp pair_char_name(pair, key, fallback) do
+    char = Map.get(pair, key) || %{}
+    Map.get(char, :display_name) || Map.get(char, "display_name") || fallback
+  end
+
+  defp pair_char_id(pair, key, fallback) do
+    char = Map.get(pair, key) || %{}
+
+    Map.get(char, :id) || Map.get(char, "id") || Map.get(char, :entity_id) ||
+      Map.get(char, "entity_id") || fallback
+  end
+
   @doc "Returns the static fingerprint of the identity question suite."
   def fingerprint do
     questions()
-    |> Enum.map(fn {key, q} -> {key, Question.specification(q)} end)
+    |> Map.new(fn {key, q} -> {to_string(key), Question.specification(q)} end)
     |> CanonicalJSON.hash()
   end
 end

@@ -336,7 +336,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     |> Task.async_stream(
       fn pack -> evaluate_single_pack(client, pack, config, handler, context) end,
       max_concurrency: concurrency,
-      timeout: 30_000,
+      timeout: Context.resource_limits(context).timeout_ms,
       on_timeout: :kill_task,
       zip_input_on_exit: true
     )
@@ -360,7 +360,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
   defp normalize_stream_result({:ok, {:error, item, reason}}), do: {:error, item, reason}
   defp normalize_stream_result({:ok, {:error, reason}}), do: {:error, nil, reason}
   defp normalize_stream_result({:ok, other}), do: {:ok, nil, other}
-  defp normalize_stream_result({:exit, {reason, pack}}), do: {:error, pack, {:task_exit, reason}}
+  defp normalize_stream_result({:exit, {pack, reason}}), do: {:error, pack, {:task_exit, reason}}
   defp normalize_stream_result({:exit, reason}), do: {:error, nil, {:task_exit, reason}}
 
   defp evaluate_single_pack(client, pack, config, handler, context) do
@@ -690,7 +690,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     |> Task.async_stream(
       fn item -> execute_single_inference(client, item, config, handler, context) end,
       max_concurrency: concurrency,
-      timeout: 45_000,
+      timeout: Context.resource_limits(context).timeout_ms,
       on_timeout: :kill_task,
       zip_input_on_exit: true
     )

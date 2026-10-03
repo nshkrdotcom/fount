@@ -91,6 +91,45 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
     end
   end
 
+  @tag timeout: 2_000
+  test "configured task deadlines bound both provider lanes" do
+    blocked_client = fn _, _ ->
+      receive do
+        :release -> {:ok, %{}}
+      end
+    end
+
+    for type <- [:system_one_pack, :inference_targeted] do
+      input =
+        Stage.new!(
+          id: :input,
+          type: :deterministic,
+          handler: fn _, _, _ -> {:ok, %{candidates: [%{id: "cue", text: "GUARD"}]}} end
+        )
+
+      remote = Stage.new!(id: :remote, type: type, depends_on: [:input], handler: TestPackHandler)
+
+      definition =
+        Definition.new!(
+          id: :bounded_provider,
+          version: 1,
+          stages: [input, remote],
+          resource_policy: %{timeout_ms: 20}
+        )
+
+      context = Context.new(services: %{system_one: blocked_client, inference: blocked_client})
+      assert {:ok, result} = Runner.run(definition, context)
+
+      case type do
+        :system_one_pack ->
+          assert length(result.artifacts.remote.data.escalated) == 2
+
+        :inference_targeted ->
+          assert [%{reason: {:task_exit, :timeout}}] = result.artifacts.remote.data.unresolvable
+      end
+    end
+  end
+
   describe "gate_single_answer/4" do
     test "Noul distinguishes Confident Yes from Confident No" do
       # Confident Yes: p = 0.95 -> confidence = 0.95, yes? = true

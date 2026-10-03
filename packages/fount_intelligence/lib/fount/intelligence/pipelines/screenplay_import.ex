@@ -37,6 +37,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
       id: :screenplay_import_pipeline,
       version: 2,
       name: "Unified Master Screenplay Semantic Import Pipeline (v2)",
+      resource_policy: %{timeout_ms: Keyword.get(opts, :timeout_ms, 660_000)},
       stages: [
         # --- Domain 1: Cast & Characters ---
         Stage.new!(

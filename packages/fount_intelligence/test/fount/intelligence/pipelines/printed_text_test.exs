@@ -126,21 +126,137 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
       candidates = result.candidates
       assert length(candidates) == 3
 
-      # Verify that before the Phase 2 fix, reviewed_printed_candidate collapsed
-      # all 3 candidates to the parent element's content_span and source_span (0..37)
-      # rather than preserving their exact mention substring offsets (0..5, 8..17, 20..36).
-      for c <- candidates do
-        assert c.content_span.byte_start == elem.content_span.byte_start
-        assert c.content_span.byte_end == elem.content_span.byte_end
-        assert c.source_span.byte_start == elem.source_span.byte_start
-        assert c.source_span.byte_end == elem.source_span.byte_end
-      end
-
-      # All 3 distinct candidates currently share identical content spans
+      # Verify that reviewed_printed_candidate preserves exact mention substring offsets
+      # rather than collapsing to the parent element's content_span.
       content_spans =
         Enum.map(candidates, fn c -> {c.content_span.byte_start, c.content_span.byte_end} end)
 
-      assert length(Enum.uniq(content_spans)) == 1
+      assert length(Enum.uniq(content_spans)) == 3
+      refute Enum.all?(candidates, &(&1.content_span.byte_start == elem.content_span.byte_start))
+    end
+  end
+
+  describe "Phase 2 exact substring spans: reviewed prose candidate conversion" do
+    test "preserves exact mention substring offsets and does not collapse to parent element span" do
+      source = "MUSIC / COMMUNITY / ADAPTIVE SYSTEMS."
+      {:ok, screenplay} = Fount.parse(source)
+      elem = hd(screenplay.ir.elements)
+
+      ctx = Context.new(source: source, opts: [screenplay: screenplay])
+
+      cast_input = %{
+        printed_documents: [
+          %{
+            element_id: elem.id,
+            scene_ordinal: 1,
+            evidence: %{
+              element_id: elem.id,
+              quote: "MUSIC",
+              byte_start: 0,
+              byte_end: 5
+            }
+          },
+          %{
+            element_id: elem.id,
+            scene_ordinal: 1,
+            evidence: %{
+              element_id: elem.id,
+              quote: "COMMUNITY",
+              byte_start: 8,
+              byte_end: 17
+            }
+          },
+          %{
+            element_id: elem.id,
+            scene_ordinal: 1,
+            evidence: %{
+              element_id: elem.id,
+              quote: "ADAPTIVE SYSTEMS",
+              byte_start: 20,
+              byte_end: 36
+            }
+          }
+        ]
+      }
+
+      assert {:ok, result} =
+               PrintedText.extract_non_characters(ctx, %{assemble_cast: cast_input}, %{})
+
+      candidates = result.candidates
+      assert length(candidates) == 3
+
+      music = Enum.find(candidates, &(&1.clean_text == "MUSIC"))
+      community = Enum.find(candidates, &(&1.clean_text == "COMMUNITY"))
+      adaptive = Enum.find(candidates, &(&1.clean_text == "ADAPTIVE SYSTEMS"))
+
+      assert music != nil
+      assert music.content_span.byte_start == 0
+      assert music.content_span.byte_end == 5
+
+      assert community != nil
+      assert community.content_span.byte_start == 8
+      assert community.content_span.byte_end == 17
+
+      assert adaptive != nil
+      assert adaptive.content_span.byte_start == 20
+      assert adaptive.content_span.byte_end == 36
+
+      content_spans =
+        Enum.map(candidates, fn c -> {c.content_span.byte_start, c.content_span.byte_end} end)
+
+      assert length(Enum.uniq(content_spans)) == 3
+    end
+
+    test "does not suppress multiple reviewed candidates sharing the same parent element_id" do
+      source = "INT. ROOM - DAY\n\nFIRST NOTE / SECOND NOTE / THIRD NOTE."
+      {:ok, screenplay} = Fount.parse(source)
+      action_elem = Enum.find(screenplay.ir.elements, &(&1.type == :action))
+
+      ctx = Context.new(source: source, opts: [screenplay: screenplay])
+
+      cast_input = %{
+        printed_documents: [
+          %{
+            element_id: action_elem.id,
+            scene_ordinal: 1,
+            evidence: %{
+              element_id: action_elem.id,
+              quote: "FIRST NOTE",
+              byte_start: 18,
+              byte_end: 28
+            }
+          },
+          %{
+            element_id: action_elem.id,
+            scene_ordinal: 1,
+            evidence: %{
+              element_id: action_elem.id,
+              quote: "SECOND NOTE",
+              byte_start: 31,
+              byte_end: 42
+            }
+          },
+          %{
+            element_id: action_elem.id,
+            scene_ordinal: 1,
+            evidence: %{
+              element_id: action_elem.id,
+              quote: "THIRD NOTE",
+              byte_start: 45,
+              byte_end: 55
+            }
+          }
+        ]
+      }
+
+      assert {:ok, result} =
+               PrintedText.extract_non_characters(ctx, %{assemble_cast: cast_input}, %{})
+
+      assert length(result.candidates) == 3
+      labels = Enum.map(result.candidates, & &1.clean_text)
+      assert "FIRST NOTE" in labels
+      assert "SECOND NOTE" in labels
+      assert "THIRD NOTE" in labels
     end
   end
 end

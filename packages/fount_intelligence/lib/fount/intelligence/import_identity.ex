@@ -4,7 +4,9 @@ defmodule Fount.Intelligence.ImportIdentity do
   def support_set(kind, occurrences, spans) do
     occurrences
     |> Enum.flat_map(fn occurrence ->
-      Enum.map(occurrence["evidence"] || [], fn evidence ->
+      (occurrence["evidence"] || [])
+      |> Enum.reject(&(&1 == %{} or map_size(&1) == 0 or is_nil(&1["span_id"])))
+      |> Enum.map(fn evidence ->
         absolute = absolute_evidence(evidence, spans)
 
         [

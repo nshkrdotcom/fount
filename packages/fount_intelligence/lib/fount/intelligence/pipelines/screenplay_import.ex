@@ -12,7 +12,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
 
   @behaviour Fount.Intelligence.Pipeline.StageHandler
 
-  alias Fount.Intelligence.ImportAssessment
+  alias Fount.Intelligence.{ImportAssessment, ImportIdentity}
   alias Fount.Intelligence.Pipeline.{Artifact, Budget, Context, Definition, Runner, Stage}
   alias Fount.Intelligence.Pipelines.{Cast, Identity, Locations, PrintedText, Questions}
 
@@ -367,9 +367,8 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
 
     case Runner.run(pipeline_defn, context) do
       {:ok, result_ctx} ->
-        canonical = build_canonical_assessment(result_ctx, source, metadata)
-
-        with :ok <-
+        with {:ok, canonical} <- build_canonical_assessment(result_ctx, source, metadata),
+             :ok <-
                ImportAssessment.validate_pipeline_result(
                  canonical,
                  source,
@@ -431,40 +430,187 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     master = extract_master_artifact(artifacts)
 
     span_bindings = build_span_bindings(source, master)
-    literal_ids = MapSet.new(Enum.map(metadata["literal_elements"], & &1["element_id"]))
+    literal_ids = MapSet.new(Enum.map(metadata["literal_elements"] || [], & &1["element_id"]))
 
     occurrences =
       build_canonical_occurrences(Map.get(master, :occurrences, []), source, literal_ids)
 
     headings = build_canonical_headings(Map.get(master, :scene_headings, []), source)
-    entities = build_canonical_entities(Map.get(master, :entities, []), occurrences)
-    coverage = build_canonical_coverage(Map.get(master, :coverage, %{}), span_bindings)
-    unresolved = build_canonical_unresolved(Map.get(master, :coverage, %{}))
-    cue_decisions = build_canonical_cue_decisions(artifacts, occurrences, source)
-    unsettled_cues = Enum.filter(cue_decisions, &(&1["disposition"] == "unresolved"))
-    coverage = Map.put(coverage, "complete", coverage["complete"] and unsettled_cues == [])
-    usage_trace = build_canonical_usage_trace(ctx)
-    summary = build_canonical_summary(Map.get(master, :summary, %{}))
+    raw_entities = Map.get(master, :entities, [])
+    entities = build_canonical_entities(raw_entities, occurrences)
 
-    %{
-      "schema_version" => "semantic_import_v2",
-      "project_id" => Map.get(metadata, "project_id"),
-      "screenplay_id" => Map.get(metadata, "screenplay_id"),
-      "revision_id" => Map.get(metadata, "revision_id"),
-      "entities" => entities,
-      "occurrences" => occurrences,
-      "headings" => headings,
-      "span_bindings" => span_bindings,
-      "coverage" => coverage,
-      "unresolved" => unresolved,
-      "cue_decisions" => cue_decisions,
-      "usage_trace" => ensure_string_keys(usage_trace),
-      "summary" => summary,
-      "source_sha256" => metadata["source_sha256"],
-      "source_basis" => metadata["source_basis"],
-      "source_artifact_id" => metadata["source_artifact_id"],
-      "render_sha256" => metadata["render_sha256"]
+    with {:ok, {entities, occurrences}} <-
+           normalize_canonical_assembly(entities, occurrences, span_bindings, metadata) do
+      coverage = build_canonical_coverage(Map.get(master, :coverage, %{}), span_bindings)
+      unresolved = build_canonical_unresolved(Map.get(master, :coverage, %{}))
+      cue_decisions = build_canonical_cue_decisions(artifacts, occurrences, source)
+      unsettled_cues = Enum.filter(cue_decisions, &(&1["disposition"] == "unresolved"))
+      coverage = Map.put(coverage, "complete", coverage["complete"] and unsettled_cues == [])
+      usage_trace = build_canonical_usage_trace(ctx)
+      summary = build_canonical_summary(Map.get(master, :summary, %{}))
+
+      {:ok,
+       %{
+         "schema_version" => "semantic_import_v2",
+         "project_id" => Map.get(metadata, "project_id"),
+         "screenplay_id" => Map.get(metadata, "screenplay_id"),
+         "revision_id" => Map.get(metadata, "revision_id"),
+         "entities" => entities,
+         "occurrences" => occurrences,
+         "headings" => headings,
+         "span_bindings" => span_bindings,
+         "coverage" => coverage,
+         "unresolved" => unresolved,
+         "cue_decisions" => cue_decisions,
+         "usage_trace" => ensure_string_keys(usage_trace),
+         "summary" => summary,
+         "source_sha256" => metadata["source_sha256"],
+         "source_basis" => metadata["source_basis"],
+         "source_artifact_id" => metadata["source_artifact_id"],
+         "render_sha256" => metadata["render_sha256"]
+       }}
+    end
+  end
+
+  @doc """
+  Normalizes canonical assembly by validating unique non-empty identity support sets,
+  consolidating true duplicate extraction records with full occurrence remapping,
+  and rejecting collisions between distinct semantic entities.
+  """
+  def normalize_canonical_assembly(entities, occurrences, span_bindings, metadata \\ %{}) do
+    meta = %{
+      "project_id" => metadata["project_id"] || "00000000-0000-0000-0000-000000000000",
+      "revision_id" => metadata["revision_id"] || "00000000-0000-0000-0000-000000000000"
     }
+
+    entity_data = prepare_entity_support_data(entities, occurrences, span_bindings, meta)
+
+    with :ok <- validate_non_empty_supports(entity_data),
+         {:ok, remap_data} <- consolidate_support_groups(entity_data),
+         {surviving_entities, surviving_occs} <-
+           apply_canonical_remap(entities, occurrences, remap_data),
+         :ok <- verify_unique_handles(surviving_entities, surviving_occs, span_bindings, meta) do
+      {:ok, {surviving_entities, surviving_occs}}
+    end
+  end
+
+  defp prepare_entity_support_data(entities, occurrences, span_bindings, meta) do
+    Enum.map(entities, fn entity ->
+      entity_occs = entity_occurrences(occurrences, entity)
+      support = ImportIdentity.support_set(entity["kind"], entity_occs, span_bindings)
+      handle = ImportIdentity.handle(meta, entity, entity_occs, span_bindings)
+
+      %{
+        entity: entity,
+        occurrences: entity_occs,
+        support: support,
+        handle: handle
+      }
+    end)
+  end
+
+  defp entity_occurrences(occurrences, entity) do
+    case Enum.filter(occurrences, &(&1["entity_id"] == entity["local_id"])) do
+      [] -> [%{"role" => "unknown", "evidence" => entity["evidence"]}]
+      occs -> occs
+    end
+  end
+
+  defp validate_non_empty_supports(entity_data) do
+    case Enum.filter(entity_data, &(&1.support == [])) do
+      [] -> :ok
+      empty -> {:error, {:empty_identity_support, Enum.map(empty, & &1.entity["label"])}}
+    end
+  end
+
+  defp consolidate_support_groups(entity_data) do
+    by_support = Enum.group_by(entity_data, fn d -> {d.entity["kind"], d.support} end)
+    Enum.reduce_while(by_support, {:ok, {%{}, []}}, &consolidate_group/2)
+  end
+
+  defp consolidate_group({_key, [_single]}, acc), do: {:cont, acc}
+
+  defp consolidate_group({{kind, support}, multiple}, {:ok, {id_remap, consolidated}}) do
+    first = hd(multiple)
+    first_label = normalize_label(first.entity["label"])
+
+    all_same? =
+      Enum.all?(multiple, fn item ->
+        normalize_label(item.entity["label"]) == first_label
+      end)
+
+    if all_same? do
+      canonical_id = first.entity["local_id"]
+      duplicate_ids = tl(multiple) |> Enum.map(& &1.entity["local_id"])
+      new_remap = Enum.reduce(duplicate_ids, id_remap, &Map.put(&2, &1, canonical_id))
+      merged_entity = merge_duplicate_records(first.entity, tl(multiple))
+
+      {:cont, {:ok, {new_remap, [merged_entity | consolidated]}}}
+    else
+      colliding_labels = Enum.map(multiple, & &1.entity["label"])
+
+      {:halt,
+       {:error,
+        {:duplicate_identity_support_collision,
+         %{kind: kind, support: support, labels: colliding_labels}}}}
+    end
+  end
+
+  defp normalize_label(label), do: String.downcase(String.trim(label || ""))
+
+  defp merge_duplicate_records(canonical, duplicates) do
+    Enum.reduce(duplicates, canonical, fn dup_item, acc_entity ->
+      acc_aliases = acc_entity["aliases"] || []
+      dup_aliases = dup_item.entity["aliases"] || []
+      acc_evidence = acc_entity["evidence"] || []
+      dup_evidence = dup_item.entity["evidence"] || []
+
+      acc_entity
+      |> Map.put("aliases", Enum.uniq(acc_aliases ++ dup_aliases))
+      |> Map.put("evidence", Enum.uniq(acc_evidence ++ dup_evidence))
+    end)
+  end
+
+  defp apply_canonical_remap(entities, occurrences, {id_remap, consolidated_overrides}) do
+    consolidated_by_id = Map.new(consolidated_overrides, &{&1["local_id"], &1})
+
+    surviving_entities =
+      entities
+      |> Enum.reject(&Map.has_key?(id_remap, &1["local_id"]))
+      |> Enum.map(&Map.get(consolidated_by_id, &1["local_id"], &1))
+
+    surviving_occurrences = remap_occurrences(occurrences, id_remap)
+
+    {surviving_entities, surviving_occurrences}
+  end
+
+  defp remap_occurrences(occurrences, id_remap) when map_size(id_remap) == 0, do: occurrences
+
+  defp remap_occurrences(occurrences, id_remap) do
+    occurrences
+    |> Enum.map(&remap_occurrence_entity(&1, id_remap))
+    |> Enum.uniq()
+  end
+
+  defp remap_occurrence_entity(occ, id_remap) do
+    case Map.fetch(id_remap, occ["entity_id"]) do
+      {:ok, canonical_id} -> Map.put(occ, "entity_id", canonical_id)
+      :error -> occ
+    end
+  end
+
+  defp verify_unique_handles(entities, occurrences, span_bindings, meta) do
+    handles =
+      Enum.map(entities, fn entity ->
+        entity_occs = entity_occurrences(occurrences, entity)
+        ImportIdentity.handle(meta, entity, entity_occs, span_bindings)
+      end)
+
+    if length(handles) != length(Enum.uniq(handles)) do
+      {:error, :duplicate_identity_support}
+    else
+      :ok
+    end
   end
 
   defp extract_master_artifact(artifacts) do
@@ -496,6 +642,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
   end
 
   defp extract_span_range(%{source_span: %{byte_start: s, byte_end: e}}), do: {s, e}
+  defp extract_span_range(%{"source_span" => %{"byte_start" => s, "byte_end" => e}}), do: {s, e}
   defp extract_span_range(%{byte_start: s, byte_end: e}), do: {s, e}
   defp extract_span_range(%{"byte_start" => s, "byte_end" => e}), do: {s, e}
   defp extract_span_range(_), do: nil
@@ -549,6 +696,8 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     Enum.map(rows, fn row ->
       heading? = row[:kind] == :heading
       element_id = row[:element_id] || get_in(row, [:evidence, :element_id])
+      ev_item = canonical_evidence_item(row[:evidence], source)
+      ev_list = if map_size(ev_item) == 0, do: [], else: [ev_item]
 
       %{
         "local_id" => "occ:" <> Fount.ID.hash(row[:occurrence_id]),
@@ -557,7 +706,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
           if(heading?, do: "location_heading", else: to_string(row[:role] || "printed_text")),
         "literal_element_id" => if(MapSet.member?(literal_ids, element_id), do: element_id),
         "certainty" => "supported",
-        "evidence" => [canonical_evidence_item(row[:evidence], source)],
+        "evidence" => ev_list,
         "physical_presence" => row[:presence],
         "delivery" => if(row[:delivery], do: to_string(row[:delivery]))
       }
@@ -566,6 +715,9 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
 
   defp build_canonical_headings(rows, source) do
     Enum.map(rows, fn h ->
+      ev_item = canonical_evidence_item(h.content_span, source)
+      ev_list = if map_size(ev_item) == 0, do: [], else: [ev_item]
+
       %{
         "heading_span_id" => to_string(h.element_id),
         "place_entity_id" => h.place_entity_id,
@@ -579,20 +731,13 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
         "relative_time" => h.temporal_modifier,
         "modifiers" => [],
         "certainty" => "supported",
-        "evidence" => [canonical_evidence_item(h.content_span, source)]
+        "evidence" => ev_list
       }
     end)
   end
 
   defp canonical_evidence_item(evidence, source) do
-    range =
-      case evidence do
-        %{content_span: span} -> extract_span_range(span)
-        %{source_span: span} -> extract_span_range(span)
-        other -> extract_span_range(other)
-      end
-
-    case range do
+    case evidence_span_range(evidence) do
       {start, finish} when start >= 0 and finish > start and finish <= byte_size(source) ->
         %{
           "span_id" => "source",
@@ -605,6 +750,20 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
         %{}
     end
   end
+
+  defp evidence_span_range(%{content_span: %{byte_start: _, byte_end: _} = span}),
+    do: extract_span_range(span)
+
+  defp evidence_span_range(%{"content_span" => %{"byte_start" => _, "byte_end" => _} = span}),
+    do: extract_span_range(span)
+
+  defp evidence_span_range(%{source_span: %{byte_start: _, byte_end: _} = span}),
+    do: extract_span_range(span)
+
+  defp evidence_span_range(%{"source_span" => %{"byte_start" => _, "byte_end" => _} = span}),
+    do: extract_span_range(span)
+
+  defp evidence_span_range(other), do: extract_span_range(other)
 
   defp build_canonical_summary(summary) do
     ensure_string_keys(summary)

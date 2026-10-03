@@ -110,7 +110,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
       scene_index = Enum.find_index(screenplay.ir.scenes, &(scene && &1.id == scene.id))
 
       Regex.scan(
-        ~r/\b(?:(?:DR|MR|MS|MRS)\.\s+)?\p{Lu}[\p{Lu}'-]+(?:[ \t]+\p{Lu}[\p{Lu}'-]+){0,2}\b/u,
+        ~r/\b(?:(?:DR|MR|MS|MRS)\.\s+)?\p{Lu}[\p{Lu}'-]+(?:[ \t]+\p{Lu}[\p{Lu}'-]+){0,2}(?:[ \t]+#?\d+)?\b/u,
         text,
         return: :index
       )

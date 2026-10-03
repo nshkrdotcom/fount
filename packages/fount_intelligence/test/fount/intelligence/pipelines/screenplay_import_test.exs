@@ -281,12 +281,11 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
       {first_support, first_handle} = entity_supports["FIRST TITLE"]
       {second_support, second_handle} = entity_supports["SECOND TITLE"]
 
-      # Both distinct entities produce the exact same support set because they inherited the parent element span
-      assert first_support == second_support
-      assert first_handle == second_handle
+      # In Phase 2, distinct entities produce distinct, disjoint support sets and handles
+      refute first_support == second_support
+      refute first_handle == second_handle
 
-      # Computing all entity handles reproduces the uniqueness violation that causes
-      # FountWeb.SemanticStore to abort with {:error, :duplicate_identity_support}
+      # Computing all entity handles verifies 100% uniqueness, resolving duplicate_identity_support
       all_handles =
         Enum.map(canonical["entities"], fn entity ->
           occs =
@@ -300,7 +299,131 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
           )
         end)
 
-      assert length(all_handles) != length(Enum.uniq(all_handles))
+      assert length(all_handles) == length(Enum.uniq(all_handles))
+    end
+  end
+
+  describe "Phase 2 canonical assembly normalization and duplicate support safety" do
+    test "consolidates true duplicate extraction records with identical kind, label, and support" do
+      spans = %{"source" => %{"byte_start" => 0, "byte_end" => 100}}
+
+      entities = [
+        %{
+          "local_id" => "entity:doc:1",
+          "kind" => "document_text",
+          "label" => "WARRANT",
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 10, "byte_end" => 20, "quote" => "WARRANT"}
+          ]
+        },
+        %{
+          "local_id" => "entity:doc:2",
+          "kind" => "document_text",
+          "label" => "WARRANT",
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 10, "byte_end" => 20, "quote" => "WARRANT"}
+          ]
+        }
+      ]
+
+      occurrences = [
+        %{
+          "local_id" => "occ:1",
+          "entity_id" => "entity:doc:1",
+          "role" => "printed_text",
+          "literal_element_id" => nil,
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 10, "byte_end" => 20, "quote" => "WARRANT"}
+          ]
+        },
+        %{
+          "local_id" => "occ:2",
+          "entity_id" => "entity:doc:2",
+          "role" => "printed_text",
+          "literal_element_id" => nil,
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 10, "byte_end" => 20, "quote" => "WARRANT"}
+          ]
+        }
+      ]
+
+      assert {:ok, {surviving_entities, surviving_occurrences}} =
+               ScreenplayImport.normalize_canonical_assembly(entities, occurrences, spans)
+
+      # 1. Consolidated to single canonical entity
+      assert length(surviving_entities) == 1
+      assert hd(surviving_entities)["local_id"] == "entity:doc:1"
+      assert hd(surviving_entities)["label"] == "WARRANT"
+
+      # 2. Both occurrences now reference canonical entity:doc:1
+      assert length(surviving_occurrences) == 2
+      assert Enum.all?(surviving_occurrences, &(&1["entity_id"] == "entity:doc:1"))
+    end
+
+    test "rejects support collisions between distinct entities with different labels" do
+      spans = %{"source" => %{"byte_start" => 0, "byte_end" => 100}}
+
+      entities = [
+        %{
+          "local_id" => "entity:doc:1",
+          "kind" => "document_text",
+          "label" => "FIRST TITLE",
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 10, "byte_end" => 20, "quote" => "SAMPLE"}
+          ]
+        },
+        %{
+          "local_id" => "entity:doc:2",
+          "kind" => "document_text",
+          "label" => "SECOND TITLE",
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 10, "byte_end" => 20, "quote" => "SAMPLE"}
+          ]
+        }
+      ]
+
+      occurrences = [
+        %{
+          "local_id" => "occ:1",
+          "entity_id" => "entity:doc:1",
+          "role" => "printed_text",
+          "literal_element_id" => nil,
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 10, "byte_end" => 20, "quote" => "SAMPLE"}
+          ]
+        },
+        %{
+          "local_id" => "occ:2",
+          "entity_id" => "entity:doc:2",
+          "role" => "printed_text",
+          "literal_element_id" => nil,
+          "evidence" => [
+            %{"span_id" => "source", "byte_start" => 10, "byte_end" => 20, "quote" => "SAMPLE"}
+          ]
+        }
+      ]
+
+      assert {:error, {:duplicate_identity_support_collision, details}} =
+               ScreenplayImport.normalize_canonical_assembly(entities, occurrences, spans)
+
+      assert "FIRST TITLE" in details.labels
+      assert "SECOND TITLE" in details.labels
+    end
+
+    test "rejects entities with empty identity support sets" do
+      spans = %{"source" => %{"byte_start" => 0, "byte_end" => 100}}
+
+      entities = [
+        %{
+          "local_id" => "entity:doc:empty",
+          "kind" => "document_text",
+          "label" => "GHOST ENTITY",
+          "evidence" => []
+        }
+      ]
+
+      assert {:error, {:empty_identity_support, ["GHOST ENTITY"]}} =
+               ScreenplayImport.normalize_canonical_assembly(entities, [], spans)
     end
   end
 end

@@ -95,12 +95,21 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
         c.type != :printed_cue or MapSet.member?(accepted, c.element_id)
       end)
 
-    existing = MapSet.new(Enum.map(candidates, & &1.element_id))
+    existing =
+      MapSet.new(
+        Enum.map(candidates, fn c ->
+          span = c.content_span || c.source_span
+          {c.element_id, c.clean_text, span && span.byte_start}
+        end)
+      )
 
     additions =
       cast.printed_documents
-      |> Enum.reject(&MapSet.member?(existing, &1.element_id))
       |> Enum.map(&reviewed_printed_candidate(&1, screenplay))
+      |> Enum.reject(fn c ->
+        span = c.content_span || c.source_span
+        MapSet.member?(existing, {c.element_id, c.clean_text, span && span.byte_start})
+      end)
 
     additions ++ candidates
   end
@@ -109,20 +118,58 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
     elem = Map.fetch!(screenplay.index.by_id, cue.element_id)
     elements = screenplay.ir.elements
     index = Enum.find_index(elements, &(&1.id == cue.element_id))
+    cue_text = resolve_cue_text(elem, cue)
+    span = resolve_cue_span(cue, elem)
 
-    build_printed_candidate(
-      elem,
-      if(elem.type == :character, do: elem.text, else: cue.evidence.quote),
-      if(elem.type == :character,
-        do: next_dialogue_payload(elements, index, length(elements)),
-        else: nil
-      ),
-      cue.scene_ordinal
-    )
-    |> then(fn candidate ->
-      if elem.type == :character, do: candidate, else: %{candidate | type: :action_insert}
-    end)
+    %{
+      type: if(elem.type == :character, do: :printed_cue, else: :action_insert),
+      text: cue_text,
+      payload_text:
+        if(elem.type == :character,
+          do: next_dialogue_payload(elements, index, length(elements)),
+          else: nil
+        ),
+      clean_text: clean_marker_text(cue_text),
+      element_id: elem.id,
+      scene_ordinal: cue[:scene_ordinal] || cue["scene_ordinal"] || 1,
+      source_span: span,
+      content_span: span
+    }
   end
+
+  defp resolve_cue_text(%{type: :character} = elem, _cue), do: elem.text
+
+  defp resolve_cue_text(elem, cue) do
+    get_in(cue, [:evidence, :quote]) || get_in(cue, ["evidence", "quote"]) || cue[:text] ||
+      cue["text"] || elem.text
+  end
+
+  defp resolve_cue_span(cue, elem) do
+    case cue_byte_range(cue) do
+      {s, e} ->
+        %Fount.Source.Span{
+          byte_start: s,
+          byte_end: e,
+          line_start: elem.source_span && elem.source_span.line_start,
+          column_start: nil,
+          line_end: elem.source_span && elem.source_span.line_end,
+          column_end: nil
+        }
+
+      nil ->
+        elem.content_span || elem.source_span
+    end
+  end
+
+  defp cue_byte_range(%{evidence: %{byte_start: s, byte_end: e}})
+       when is_integer(s) and is_integer(e),
+       do: {s, e}
+
+  defp cue_byte_range(%{"evidence" => %{"byte_start" => s, "byte_end" => e}})
+       when is_integer(s) and is_integer(e),
+       do: {s, e}
+
+  defp cue_byte_range(_), do: nil
 
   defp process_element(
          {%{type: :scene_heading} = elem, _idx},
@@ -224,36 +271,64 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
 
   defp extract_action_candidates(text, elem, scene_ord) do
     lines = String.split(text, "\n")
+    base_span = elem.content_span || elem.source_span
+    base_start = if base_span, do: base_span.byte_start, else: 0
 
-    lines
-    |> Enum.with_index()
-    |> Enum.flat_map(fn {line, line_idx} ->
-      trimmed = String.trim(line)
+    {candidates, _offset} =
+      Enum.reduce(lines, {[], 0}, fn line, {acc, offset} ->
+        line_bytes = byte_size(line)
+        trimmed = String.trim(line)
+        lead_ws = leading_whitespace_bytes(line, trimmed)
+        line_start = base_start + offset + lead_ws
+        line_end = line_start + byte_size(trimmed)
 
-      case Regex.run(@insert_regex, trimmed) do
-        [_, marker, payload] ->
-          clean_payload = String.trim(payload)
-          clean_name = action_clean_name(clean_payload, marker)
+        new_items = parse_action_line(trimmed, line_start, line_end, base_span, elem, scene_ord)
+        {acc ++ new_items, offset + line_bytes + 1}
+      end)
 
-          [
-            %{
-              type: :action_insert,
-              marker: String.trim(marker),
-              text: trimmed,
-              payload_text: clean_payload,
-              clean_text: clean_name,
-              element_id: elem.id,
-              line_index: line_idx,
-              scene_ordinal: scene_ord,
-              source_span: elem.source_span,
-              content_span: elem.content_span
-            }
-          ]
+    candidates
+  end
 
-        _ ->
-          []
-      end
-    end)
+  defp leading_whitespace_bytes(line, trimmed) do
+    case :binary.match(line, trimmed) do
+      {pos, _} -> pos
+      :nomatch -> 0
+    end
+  end
+
+  defp parse_action_line(trimmed, line_start, line_end, base_span, elem, scene_ord) do
+    case Regex.run(@insert_regex, trimmed) do
+      [_, marker, payload] ->
+        clean_payload = String.trim(payload)
+        clean_name = action_clean_name(clean_payload, marker)
+
+        span = %Fount.Source.Span{
+          byte_start: line_start,
+          byte_end: line_end,
+          line_start: (base_span && base_span.line_start) || 1,
+          column_start: nil,
+          line_end: (base_span && base_span.line_end) || 1,
+          column_end: nil
+        }
+
+        [
+          %{
+            type: :action_insert,
+            marker: String.trim(marker),
+            text: trimmed,
+            payload_text: clean_payload,
+            clean_text: clean_name,
+            element_id: elem.id,
+            line_index: 0,
+            scene_ordinal: scene_ord,
+            source_span: span,
+            content_span: span
+          }
+        ]
+
+      _ ->
+        []
+    end
   end
 
   defp action_clean_name("", marker), do: String.trim(marker)

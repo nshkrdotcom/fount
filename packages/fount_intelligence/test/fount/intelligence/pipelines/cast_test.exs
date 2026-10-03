@@ -464,9 +464,41 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
 
       ctx = Context.new(source: "TEST", services: %{inference: failing_client})
       assert {:ok, final_ctx} = Runner.run(defn, ctx)
-
       assert final_ctx.budget.unknown_exposure > 0.0
       assert final_ctx.budget.exposure_state == :unknown
+    end
+  end
+
+  describe "prose extraction precision and numbered roles" do
+    test "extracts numbered roles with numeric qualifiers preserved in quote and text" do
+      source = """
+      INT. HALLWAY - NIGHT
+
+      GUARD #1 and GUARD #2 stand watch by the door.
+      """
+
+      {:ok, doc} = Fount.parse(source)
+      screenplay = Fount.Screenplay.from_document(doc)
+      ctx = Context.new(source: source, opts: [screenplay: screenplay])
+
+      assert {:ok, result} = Cast.extract_candidates(ctx, %{}, %{include_prose: true})
+
+      prose_cands = Enum.filter(result.candidates, &(&1.kind == :prose))
+      quotes = Enum.map(prose_cands, & &1.evidence.quote)
+
+      assert "GUARD #1" in quotes
+      assert "GUARD #2" in quotes
+
+      texts = Enum.map(prose_cands, & &1.text)
+      assert "GUARD #1" in texts
+      assert "GUARD #2" in texts
+
+      # Verify each candidate has distinct, disjoint byte offsets
+      [g1, g2] = Enum.filter(prose_cands, &String.starts_with?(&1.text, "GUARD"))
+      assert g1.evidence.byte_start != g2.evidence.byte_start
+
+      assert g1.evidence.byte_end <= g2.evidence.byte_start or
+               g2.evidence.byte_end <= g1.evidence.byte_start
     end
   end
 end

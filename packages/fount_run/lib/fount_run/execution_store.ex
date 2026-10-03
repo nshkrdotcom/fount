@@ -8,6 +8,7 @@ defmodule FountRun.ExecutionStore do
 
   @terminal ~w(succeeded failed cancelled fenced)
 
+  @doc "Claims a step; the optional semantic-store recovery callback performs DB-only writes in the claim transaction."
   def claim(repo, run_id, worker_id, %ActorContext{} = context, opts \\ []) do
     lease_ms = Keyword.get(opts, :lease_ms, 30_000)
 

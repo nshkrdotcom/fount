@@ -47,6 +47,7 @@ sequenceDiagram
     Host->>DB: Artifact, revision, project, literal inventory and parser audit
     opt Explicit assessment and service available
         Host->>DB: Atomic assessment + durable Run
+        Host->>DB: Persist launched marker before starting supervised worker
         loop Each raw-source chunk
             Run->>DB: Persist extraction intent and exact request snapshot
             Run->>Model: semantic_import_chunk
@@ -79,7 +80,8 @@ From the authenticated project, **Export source review JSON** includes the full 
 
 ```sql
 -- Substitute the project key. Keep raw prompts private: they contain screenplay text.
-SELECT pr.run_id, s.stage, pr.status,
+SELECT pr.id AS durable_request_id, pr.run_id, r.status AS run_status,
+       s.stage, pr.status,
        pr.request_snapshot->>'purpose' AS purpose,
        pr.request_snapshot->>'model' AS requested_model,
        pr.response->>'model' AS returned_model,
@@ -91,6 +93,7 @@ SELECT pr.run_id, s.stage, pr.status,
        pr.dispatched_at, pr.responded_at
 FROM fount_run_provider_requests pr
 JOIN fount_run_steps s ON s.id = pr.step_id
+JOIN fount_runs r ON r.id = pr.run_id
 JOIN fount_web_runs wr ON wr.run_id = pr.run_id
 JOIN fount_web_projects p ON p.id = wr.project_id
 WHERE p.owner_id = 'local-owner' AND p.key = 'YOUR_PROJECT_KEY'
@@ -165,3 +168,10 @@ Printed occurrences can refer to an existing character: a script within a screen
 Occurrence diagnostics use the same predicates as trusted validation. They identify up to four invalid rows by bounded occurrence/entity IDs, invalid field names and claimed evidence ranges, including incompatible entity roles, duplicate occurrence IDs and conflicting literal ownership. Source quotes and labels are excluded. The single repair receives these bounded facts; failed historical validations remain immutable.
 
 Suggested character entities supported only by printed-text occurrences do not produce Cast cards. Their interpretation remains in source-review JSON. An identity with speaking or other non-printed source support retains its printed occurrences without increasing speaking/presence counts; deliberate human confirmation retains precedence.
+
+
+### Worker launch and interrupted-call recovery
+
+Starting an assessment worker first persists the host Run's `launched_at` marker. Host startup discovers these launched Runs and restores their supervised workers; importing without assessment still creates no Run. A worker dying before dispatch can be fenced and resumed. A saved response can be validated after restart without another call.
+
+A dispatched call without a durable response has an unknown acknowledgement. Recovery records that request/attempt as unknown and the Run as partial, and closes the host assessment as failed with `ambiguous_provider_outcome`. These writes share one short database transaction through the host's semantic-store callback. If the host status write fails, the transaction rolls back and recovery remains retryable; it does not dispatch the provider again. Completed chunk coverage and historical requests remain available. Cast offers an explicit retry, which creates a separate assessment attempt; it never claims that the uncertain provider performed no work or released its reserved usage.

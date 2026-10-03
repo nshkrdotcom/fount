@@ -6,7 +6,8 @@ defmodule Fount.Intelligence.Pipeline.Budget do
   Inference) to prevent runaway charges. Default max cost is $0.15 to strictly
   preserve user credits.
 
-  Supports atomic pre-dispatch reservations and post-response settlement.
+  Uses normalized 6-decimal precision arithmetic to eliminate IEEE 754 float jitter
+  (e.g. 0.1 + 0.1 + 0.1 == 0.30).
   """
 
   @enforce_keys [:max_cost]
@@ -35,20 +36,20 @@ defmodule Fount.Intelligence.Pipeline.Budget do
   def new(opts \\ [])
 
   def new(max_cost) when is_number(max_cost) do
-    %__MODULE__{max_cost: max_cost * 1.0}
+    %__MODULE__{max_cost: round_currency(max_cost)}
   end
 
   def new(opts) when is_list(opts) do
-    max_cost = Keyword.get(opts, :max_cost, @default_max_cost) * 1.0
-    %__MODULE__{max_cost: max_cost}
+    max_cost = Keyword.get(opts, :max_cost, @default_max_cost)
+    %__MODULE__{max_cost: round_currency(max_cost)}
   end
 
   def new(%{"max_cost" => max_cost}) when is_number(max_cost) do
-    %__MODULE__{max_cost: max_cost * 1.0}
+    %__MODULE__{max_cost: round_currency(max_cost)}
   end
 
   def new(%{max_cost: max_cost}) when is_number(max_cost) do
-    %__MODULE__{max_cost: max_cost * 1.0}
+    %__MODULE__{max_cost: round_currency(max_cost)}
   end
 
   def new(_), do: %__MODULE__{max_cost: @default_max_cost}
@@ -64,13 +65,14 @@ defmodule Fount.Intelligence.Pipeline.Budget do
   end
 
   def reserve(%__MODULE__{} = budget, est_cost) when is_number(est_cost) and est_cost >= 0 do
-    est = est_cost * 1.0
+    est = round_currency(est_cost)
+    total_projected = round_currency(budget.settled_cost + budget.reserved_cost + est)
 
-    if budget.settled_cost + budget.reserved_cost + est <= budget.max_cost do
+    if total_projected <= budget.max_cost do
       {:ok,
        %{
          budget
-         | reserved_cost: budget.reserved_cost + est,
+         | reserved_cost: round_currency(budget.reserved_cost + est),
            dispatched_count: budget.dispatched_count + 1
        }}
     else
@@ -80,36 +82,46 @@ defmodule Fount.Intelligence.Pipeline.Budget do
 
   @doc """
   Settles a completed dispatch by replacing its reserved estimate with actual cost.
+  Strictly latches exhausted? if settled cost reaches or exceeds max_cost.
   """
   @spec settle(t(), float(), float()) :: t()
   def settle(%__MODULE__{} = budget, actual_cost, reserved_cost)
       when is_number(actual_cost) and is_number(reserved_cost) do
-    actual = max(0.0, actual_cost * 1.0)
-    res = max(0.0, reserved_cost * 1.0)
+    actual = round_currency(max(0.0, actual_cost * 1.0))
+    res = round_currency(max(0.0, reserved_cost * 1.0))
 
-    new_reserved = max(0.0, budget.reserved_cost - res)
-    new_settled = max(0.0, budget.settled_cost + actual)
+    new_reserved = round_currency(max(0.0, budget.reserved_cost - res))
+    new_settled = round_currency(budget.settled_cost + actual)
+    exhausted? = budget.exhausted? or (round_currency(new_settled + new_reserved) >= budget.max_cost)
 
     %{
       budget
       | reserved_cost: new_reserved,
         settled_cost: new_settled,
         settled_count: budget.settled_count + 1,
-        exhausted?: budget.exhausted? or (new_settled + new_reserved >= budget.max_cost)
+        exhausted?: exhausted?
     }
   end
 
   @doc "Releases an unfulfilled reservation (e.g. on client error before dispatch)."
   @spec release_reservation(t(), float()) :: t()
-  def release_reservation(%__MODULE__{} = budget, reserved_cost) when is_number(reserved_cost) do
-    res = reserved_cost * 1.0
-    new_reserved = max(0.0, budget.reserved_cost - res)
+  def release_reservation(%__MODULE__{} = budget, reserved_cost)
+      when is_number(reserved_cost) and reserved_cost >= 0 do
+    res = round_currency(reserved_cost)
+    new_reserved = round_currency(max(0.0, budget.reserved_cost - res))
     %{budget | reserved_cost: new_reserved}
   end
+
+  def release_reservation(%__MODULE__{} = budget, _negative), do: budget
 
   @doc "Returns the remaining spendable amount in dollars."
   @spec remaining(t()) :: float()
   def remaining(%__MODULE__{} = budget) do
-    max(0.0, budget.max_cost - (budget.settled_cost + budget.reserved_cost))
+    spent_or_reserved = round_currency(budget.settled_cost + budget.reserved_cost)
+    round_currency(max(0.0, budget.max_cost - spent_or_reserved))
+  end
+
+  defp round_currency(val) when is_number(val) do
+    Float.round(val * 1.0, 6)
   end
 end

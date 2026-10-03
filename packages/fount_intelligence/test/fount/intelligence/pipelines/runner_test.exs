@@ -78,6 +78,10 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
         id: :role
       }
       assert Runner.gate_single_answer(choice_ambig, 0.90, 0.70, 0.25) == :ambiguous
+
+      # Singleton where selected choice is missing from probability map is rejected
+      choice_mismatch = %{choice: :a, confidence: 0.95, probabilities: %{b: 0.95}}
+      assert Runner.gate_single_answer(choice_mismatch, 0.90, 0.70, 0.25) == :review
     end
   end
 
@@ -95,6 +99,17 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
       # Over budget reservation is rejected
       assert {:error, :budget_exhausted, b3} = Budget.reserve(b2, 0.02)
       assert b3.exhausted? == true
+    end
+
+    test "handles exact decimal caps without float precision errors" do
+      budget = Budget.new(max_cost: 0.30)
+      assert {:ok, b1} = Budget.reserve(budget, 0.10)
+      assert {:ok, b2} = Budget.reserve(b1, 0.10)
+      # In raw IEEE 754, 0.1 + 0.1 + 0.1 > 0.3; with normalized precision, exactly 0.3 is accepted!
+      assert {:ok, b3} = Budget.reserve(b2, 0.10)
+      assert b3.reserved_cost == 0.30
+      # Next reservation is properly rejected
+      assert {:error, :budget_exhausted, _} = Budget.reserve(b3, 0.01)
     end
 
     test "settle updates actual cost and releases reservation" do
@@ -173,6 +188,63 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
       artifact = Map.get(final_ctx.artifacts, :expensive_batch)
       assert artifact.data.partial_reason == :budget_exhausted
     end
+
+    test "fails validation when validator fails and does NOT retain invalid artifact in context" do
+      failing_validator = fn _artifact, _context -> {:error, :schema_mismatch} end
+
+      stage = Stage.new!(
+        id: :validated_stage,
+        type: :deterministic,
+        handler: fn _ctx, _inputs, _cfg -> {:ok, %{bad_data: 123}} end,
+        validators: [failing_validator]
+      )
+
+      defn = Definition.new!(id: :val_test, version: 1, stages: [stage])
+      ctx = Context.new()
+
+      assert {:error, {:validation_failed, :validated_stage, :schema_mismatch}, returned_ctx} =
+               Runner.run(defn, ctx)
+
+      # Verify invalid artifact is NOT in context artifacts
+      assert Map.get(returned_ctx.artifacts, :validated_stage) == nil
+    end
+
+    test "reports error when validator module does not exist" do
+      stage = Stage.new!(
+        id: :missing_val_stage,
+        type: :deterministic,
+        handler: fn _ctx, _inputs, _cfg -> {:ok, %{data: 1}} end,
+        validators: [NonExistentValidatorModule]
+      )
+
+      defn = Definition.new!(id: :val_missing_test, version: 1, stages: [stage])
+      ctx = Context.new()
+
+      assert {:error, {:validation_failed, :missing_val_stage, {:validator_not_found, NonExistentValidatorModule}}, _} =
+               Runner.run(defn, ctx)
+    end
+
+    test "survives worker crashes in async pack stream without killing caller" do
+      crashing_client = fn _state, _questions ->
+        raise "Simulated worker crash"
+      end
+
+      stage = Stage.new!(
+        id: :crash_pack_stage,
+        type: :system_one_pack,
+        config: %{est_cost_per_pack: 0.001},
+        handler: TestPackHandler
+      )
+
+      defn = Definition.new!(id: :crash_test, version: 1, stages: [stage])
+      ctx = Context.new(services: %{system_one: crashing_client})
+
+      # Caller process survives!
+      assert {:ok, final_ctx} = Runner.run(defn, ctx)
+      artifact = Map.get(final_ctx.artifacts, :crash_pack_stage)
+      # Crashed packs were safely routed to escalated
+      assert length(artifact.data.escalated) == 2
+    end
   end
 end
 
@@ -180,5 +252,5 @@ defmodule TestPackHandler do
   @behaviour Fount.Intelligence.Pipeline.StageHandler
 
   def execute(_ctx, _inputs, _cfg), do: {:ok, %{}}
-  def items(_ctx, _inputs), do: [%{id: 1}, %{id: 2}]
+  def packs(_ctx, _inputs), do: [%{id: 1}, %{id: 2}]
 end

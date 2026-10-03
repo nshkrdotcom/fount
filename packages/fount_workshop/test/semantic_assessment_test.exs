@@ -68,6 +68,50 @@ defmodule FountWorkshop.SemanticAssessmentTest do
     end
   end
 
+  test "reconciliation admits bounded large identity inventories while honoring stricter caller limits" do
+    evidence = [
+      %{
+        "span_id" => "span-1",
+        "byte_start" => 0,
+        "byte_end" => 500,
+        "quote" => String.duplicate("a", 500)
+      }
+    ]
+
+    entities =
+      Enum.map(
+        1..200,
+        &%{
+          "local_id" => "person-#{&1}",
+          "kind" => "character",
+          "label" => "Synthetic person #{&1}",
+          "certainty" => "supported",
+          "aliases" => [],
+          "evidence" => evidence
+        }
+      )
+
+    results = [%{"chunk_id" => "chunk-1", "entities" => entities, "occurrences" => []}]
+    {:ok, prompt} = ImportAssessment.reconciliation_prompt(results)
+    assert byte_size(prompt) > 100_000
+
+    client =
+      Inference.Client.new!(
+        adapter: Inference.Adapters.Mock,
+        adapter_opts: [response_text: Jason.encode!(%{"groups" => [], "unresolved" => []})]
+      )
+
+    assert {:ok, %{"groups" => []}, [_]} = SemanticAssessment.reconcile(client, results)
+
+    assert {:error, :context_limit, []} =
+             SemanticAssessment.reconcile(client, results, max_context_bytes: 100_000)
+
+    doubled = [Map.put(hd(results), "chunk_id", "chunk-2") | results]
+
+    assert {:partial, :reconciliation_context_limit, _} =
+             SemanticAssessment.reconcile(client, doubled)
+  end
+
   test "client resolves CLI names to executable paths before handing them to the subprocess runtime" do
     {:ok, client} = SemanticAssessment.build_client(cli_path: "sh")
     assert client.adapter_opts[:query_opts][:cli_path] == System.find_executable("sh")

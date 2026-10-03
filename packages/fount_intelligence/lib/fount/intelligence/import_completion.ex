@@ -47,7 +47,7 @@ defmodule Fount.Intelligence.ImportCompletion do
     [
       "Return schema_version semantic_import_completion_v1 and cue_classifications instead of cue_decisions.",
       "cue_classifications is keyed by EVERY owned character element_id: use the character entity local_id for a supported speaker, or @printed_text, @message_header, @organization_or_prop, @ambiguous_identity, @ambiguous_role, @insufficient_evidence.",
-      "Do not emit speaker occurrences for classified character cues. The server creates their exact evidence and occurrence rows from the owned cue IDs. Return other prose/presence/mention/location occurrences normally.",
+      "Do not emit speaker occurrences for classified character cues. The server creates their exact evidence and occurrence rows from the owned cue IDs. Return other prose/presence/mention/location/printed-text/message occurrences normally; include source context evidence for a disputed negative classification.",
       "A character classification must refer to an emitted character entity. It is a semantic claim that this exact cue is spoken by that entity; it is never inferred from spelling by the server.",
       "For an omitted payload span classify its cues @insufficient_evidence; they remain unassessed. An incomplete cue at a chunk boundary must be unresolved.",
       "Each entity still needs exact payload evidence. Distinct same-label generic people require separate entity IDs."
@@ -81,9 +81,15 @@ defmodule Fount.Intelligence.ImportCompletion do
              valid_classification?(value, entity_index)
            end),
          cue_ids <- Enum.map(cues, & &1["element_id"]),
-         false <- Enum.any?(occurrences, &(&1["literal_element_id"] in cue_ids)),
+         false <-
+           Enum.any?(
+             occurrences,
+             &(&1["literal_element_id"] in cue_ids and &1["role"] == "speaker")
+           ),
          {:ok, decisions, speakers} <-
            materialize(cues, classifications, entity_index, chunk, object["coverage"]) do
+      decisions = attach_negative_support(decisions, occurrences)
+
       {:ok,
        object
        |> Map.delete("cue_classifications")
@@ -98,6 +104,24 @@ defmodule Fount.Intelligence.ImportCompletion do
   # Offline/internal callers still provide the aggregate-shaped v2 object.
   # Both paths end at the same trusted source/cue validator.
   def expand(object, _chunk, _binding), do: {:ok, object}
+
+  defp attach_negative_support(decisions, occurrences) do
+    Enum.map(decisions, fn decision ->
+      if decision["disposition"] == "non_character" do
+        support =
+          occurrences
+          |> Enum.filter(&(&1["literal_element_id"] == decision["literal_element_id"]))
+          |> Enum.flat_map(&support_evidence/1)
+
+        Map.update!(decision, "evidence", &Enum.uniq(&1 ++ support))
+      else
+        decision
+      end
+    end)
+  end
+
+  defp support_evidence(%{"evidence" => evidence}) when is_list(evidence), do: evidence
+  defp support_evidence(_), do: []
 
   defp valid_classification?(value, entities) when is_binary(value) do
     Map.has_key?(@negative, value) or

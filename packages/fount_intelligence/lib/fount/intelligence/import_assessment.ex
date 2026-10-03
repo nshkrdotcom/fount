@@ -513,7 +513,7 @@ defmodule Fount.Intelligence.ImportAssessment do
 
   @doc "A bounded reconciliation prompt with source-linked evidence, roles and payload context."
   def reconciliation_prompt(chunk_results, opts \\ []) when is_list(chunk_results) do
-    max_bytes = Keyword.get(opts, :max_bytes, 96_000)
+    max_bytes = min(Keyword.get(opts, :max_bytes, 240_000), 240_000)
 
     plan = Keyword.get(opts, :plan, %{})
     spans = span_bindings(plan)
@@ -580,7 +580,7 @@ defmodule Fount.Intelligence.ImportAssessment do
   defp role_context(row, literals) do
     literal = literals[row["literal_element_id"]] || %{}
 
-    Map.take(row, ~w(role literal_element_id))
+    Map.take(row, ~w(role))
     |> Map.merge(Map.take(literal, ~w(scene_id scene_ordinal)))
   end
 
@@ -623,6 +623,7 @@ defmodule Fount.Intelligence.ImportAssessment do
             "note_ranges_in_payload" => span["note_ranges"],
             "metadata_ranges_in_payload" => span["metadata_ranges"]
           }
+          |> Map.reject(fn {_key, value} -> value == [] end)
         ]
     end
   end

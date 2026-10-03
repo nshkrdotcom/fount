@@ -1,6 +1,6 @@
 defmodule Fount.Intelligence.ImportCompletionTest do
   use ExUnit.Case, async: true
-  alias Fount.Intelligence.{ImportAssessment, ImportCompletion}
+  alias Fount.Intelligence.{ImportAssessment, ImportCompletion, ImportReview}
 
   test "compact cue classifications materialize exact Unicode source evidence without guessing identity" do
     {chunk, binding, cues, object} = fixture()
@@ -35,7 +35,9 @@ defmodule Fount.Intelligence.ImportCompletionTest do
           put_in(object, ["cue_classifications"], Map.put(classifications, "forged", "maria")),
           put_in(object, ["cue_classifications"], Map.delete(classifications, cue["element_id"])),
           put_in(object, ["cue_classifications", cue["element_id"]], "missing-person"),
-          put_in(object, ["occurrences"], [%{"literal_element_id" => cue["element_id"]}])
+          put_in(object, ["occurrences"], [
+            %{"literal_element_id" => cue["element_id"], "role" => "speaker"}
+          ])
         ] do
       assert {:error, :invalid_compact_completion} = ImportCompletion.expand(bad, chunk, binding)
     end
@@ -75,6 +77,71 @@ defmodule Fount.Intelligence.ImportCompletionTest do
     assert expanded["occurrences"] == []
     bad = put_in(object, ["cue_classifications", hd(cues)["element_id"]], "@printed_text")
     assert {:error, :invalid_compact_completion} = ImportCompletion.expand(bad, chunk, binding)
+  end
+
+  test "printed cue evidence remains document text and can justify a review correction" do
+    {chunk, binding, [_, printed], object} = fixture()
+    [span] = chunk["spans"]
+    {start, _} = :binary.match(span["text"], "A document reads:")
+    finish = printed["content_byte_end"]
+
+    evidence = [
+      %{
+        "span_id" => span["span_id"],
+        "byte_start" => start,
+        "byte_end" => finish,
+        "quote" => binary_part(span["text"], start, finish - start)
+      }
+    ]
+
+    document = %{
+      "local_id" => "document",
+      "kind" => "document_text",
+      "label" => "COUNT ONE:",
+      "aliases" => [],
+      "certainty" => "supported",
+      "confidence" => nil,
+      "evidence" => evidence
+    }
+
+    occurrence = %{
+      "local_id" => "printed-occ",
+      "entity_id" => "document",
+      "role" => "printed_text",
+      "literal_element_id" => printed["element_id"],
+      "certainty" => "supported",
+      "evidence" => evidence
+    }
+
+    object =
+      object
+      |> Map.update!("entities", &(&1 ++ [document]))
+      |> Map.put("occurrences", [occurrence])
+
+    assert {:ok, expanded} = ImportCompletion.expand(object, chunk, binding)
+    assert :ok = ImportAssessment.validate_chunk(expanded, chunk, binding)
+
+    decision =
+      Enum.find(expanded["cue_decisions"], &(&1["literal_element_id"] == printed["element_id"]))
+
+    assert decision["disposition"] == "non_character"
+    assert hd(evidence) in decision["evidence"]
+    assert Enum.count(expanded["occurrences"], &(&1["role"] == "speaker")) == 1
+    # Keep this revision's exact owned IDs, rather than reparsing another identity.
+    initial =
+      object
+      |> Map.put("entities", Enum.reject(object["entities"], &(&1["kind"] == "document_text")))
+      |> Map.put("occurrences", [])
+      |> put_in(["cue_classifications", printed["element_id"]], "maria")
+
+    {:ok, proposed} = ImportCompletion.expand(initial, chunk, binding)
+    {reviewed, diff} = ImportReview.finalize(proposed, expanded)
+    assert diff["changed_cues"] == 1
+
+    assert Enum.find(
+             reviewed["cue_decisions"],
+             &(&1["literal_element_id"] == printed["element_id"])
+           )["disposition"] == "non_character"
   end
 
   defp fixture do

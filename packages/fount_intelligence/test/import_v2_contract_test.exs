@@ -176,6 +176,38 @@ defmodule Fount.Intelligence.ImportV2ContractTest do
     end
   end
 
+  test "reconciliation condenses repeated cues while retaining distinct source scenes and evidence" do
+    {binding, plan, _chunk, result} = fixture()
+    cue = hd(binding["literal_elements"])
+    occurrence = hd(result["occurrences"])
+
+    descriptors =
+      Enum.map(1..100, fn n ->
+        cue
+        |> Map.put("element_id", "cue-#{n}")
+        |> Map.put("scene_id", if(n <= 50, do: "scene-one", else: "scene-two"))
+      end)
+
+    repeated = Enum.map(descriptors, &Map.put(occurrence, "literal_element_id", &1["element_id"]))
+    input = Map.put(result, "occurrences", repeated)
+
+    {:ok, prompt} =
+      ImportAssessment.reconciliation_prompt([input],
+        plan: plan,
+        binding: Map.put(binding, "literal_elements", descriptors)
+      )
+
+    payload = prompt |> String.split("\n", parts: 2) |> List.last() |> Jason.decode!()
+    entity = hd(payload["entities"])
+    assert Enum.sort(Enum.map(entity["roles"], & &1["scene_id"])) == ["scene-one", "scene-two"]
+    assert entity["evidence"] == hd(result["entities"])["evidence"]
+    assert length(input["occurrences"]) == 100
+    assert Enum.all?(entity["source_context"], &(&1["context_only"] == true))
+
+    assert {:partial, :reconciliation_context_limit, _} =
+             ImportAssessment.reconciliation_prompt([input], max_bytes: 1)
+  end
+
   defp fixture do
     source = "MIRA\r\nHello.\r\n\r\nNÓRA\r\nStop.\r\n"
 

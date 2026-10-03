@@ -152,6 +152,13 @@ defmodule FountWorkshop.SemanticAssessment do
   end
 
   def reconcile(client, chunk_results, opts \\ []) do
+    opts =
+      Keyword.put(
+        opts,
+        :max_context_bytes,
+        min(Keyword.get(opts, :max_context_bytes, 256_000), 256_000)
+      )
+
     with {:ok, prompt} <-
            ImportAssessment.reconciliation_prompt(
              chunk_results,

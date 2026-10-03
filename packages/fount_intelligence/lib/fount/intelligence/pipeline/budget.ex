@@ -15,6 +15,8 @@ defmodule Fount.Intelligence.Pipeline.Budget do
     :max_cost,
     settled_cost: 0.0,
     reserved_cost: 0.0,
+    unknown_exposure: 0.0,
+    exposure_state: :exact,
     dispatched_count: 0,
     settled_count: 0,
     exhausted?: false
@@ -24,6 +26,8 @@ defmodule Fount.Intelligence.Pipeline.Budget do
           max_cost: float(),
           settled_cost: float(),
           reserved_cost: float(),
+          unknown_exposure: float(),
+          exposure_state: :exact | :estimated | :unknown,
           dispatched_count: non_neg_integer(),
           settled_count: non_neg_integer(),
           exhausted?: boolean()
@@ -116,10 +120,33 @@ defmodule Fount.Intelligence.Pipeline.Budget do
 
   def release_reservation(%__MODULE__{} = budget, _negative), do: budget
 
+  @doc """
+  Records unknown exposure for calls that errored or failed acknowledgment after dispatch,
+  moving the reserved estimate to unknown exposure instead of releasing it.
+  """
+  @spec record_unknown_exposure(t(), float(), float()) :: t()
+  def record_unknown_exposure(%__MODULE__{} = budget, unknown_cost, reserved_cost)
+      when is_number(unknown_cost) and is_number(reserved_cost) do
+    unknown = round_currency(max(0.0, unknown_cost * 1.0))
+    res = round_currency(max(0.0, reserved_cost * 1.0))
+
+    new_reserved = round_currency(max(0.0, budget.reserved_cost - res))
+    new_unknown = round_currency(budget.unknown_exposure + unknown)
+
+    %{
+      budget
+      | reserved_cost: new_reserved,
+        unknown_exposure: new_unknown,
+        exposure_state: :unknown
+    }
+  end
+
   @doc "Returns the remaining spendable amount in dollars."
   @spec remaining(t()) :: float()
   def remaining(%__MODULE__{} = budget) do
-    spent_or_reserved = round_currency(budget.settled_cost + budget.reserved_cost)
+    spent_or_reserved =
+      round_currency(budget.settled_cost + budget.reserved_cost + budget.unknown_exposure)
+
     round_currency(max(0.0, budget.max_cost - spent_or_reserved))
   end
 

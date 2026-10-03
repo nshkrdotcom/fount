@@ -243,8 +243,8 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
 
       defn = Definition.new!(id: :budget_test, version: 1, stages: [stage])
 
-      # Context with $0.05 max budget
-      ctx = Context.new(max_cost: 0.05)
+      # Context with $0.05 max budget and available service
+      ctx = Context.new(max_cost: 0.05, services: %{system_one: fn _s, _q -> {:ok, %{}} end})
 
       assert {:ok, final_ctx} = Runner.run(defn, ctx)
 

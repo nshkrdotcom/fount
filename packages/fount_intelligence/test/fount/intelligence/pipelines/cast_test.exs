@@ -1,7 +1,7 @@
 defmodule Fount.Intelligence.Pipelines.CastTest do
   use ExUnit.Case, async: true
 
-  alias Fount.Intelligence.Pipeline.{Artifact, Context, Runner}
+  alias Fount.Intelligence.Pipeline.{Artifact, Budget, Context, Definition, Runner, Stage}
   alias Fount.Intelligence.Pipelines.Cast
 
   describe "definition/1" do
@@ -172,6 +172,248 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
       assert Enum.any?(result.unresolved, fn unres ->
         unres.candidate_id == omitted_cand.id and unres.reason in [:unassessed_candidate, :missing_decision]
       end)
+    end
+
+    test "invalid or ambiguous inference override remains unresolved and marks coverage incomplete" do
+      candidate = %{id: "cand-1", text: "OFFICER", extension: nil, scene_ordinal: 1}
+      decisions_map = %{
+        "cand-1" => %{
+          "role" => %{outcome: :escalate, answer: %{choice: "speech"}}
+        }
+      }
+
+      # Inference returned ambiguous override
+      inputs = %{
+        extract_candidates: %{candidates: [candidate]},
+        classify_candidates: %{decisions: decisions_map},
+        resolve_candidates: %{
+          resolved: [
+            %{item: candidate, output: %{"role" => "ambiguous"}}
+          ],
+          unresolvable: []
+        }
+      }
+
+      assert {:ok, result} = Cast.assemble_cast(%{}, inputs, %{})
+      assert result.coverage.complete == false
+      assert Enum.empty?(result.characters)
+      assert length(result.unresolved) == 1
+      assert hd(result.unresolved).reason in [:unsupported_role_override, :ambiguous_role]
+    end
+
+    test "inference presence and delivery overrides are applied to speaker occurrences" do
+      candidate = %{id: "cand-2", text: "PILOT", extension: nil, scene_ordinal: 1, scene_id: "s1", evidence: [], dual: nil}
+      decisions_map = %{
+        "cand-2" => %{
+          "role" => %{outcome: :review, answer: %{choice: "speech"}}
+        }
+      }
+
+      inputs = %{
+        extract_candidates: %{candidates: [candidate]},
+        classify_candidates: %{decisions: decisions_map},
+        resolve_candidates: %{
+          resolved: [
+            %{item: candidate, output: %{"role" => "speech", "presence" => false, "delivery" => "filtered"}}
+          ],
+          unresolvable: []
+        }
+      }
+
+      assert {:ok, result} = Cast.assemble_cast(%{}, inputs, %{})
+      assert length(result.occurrences) == 1
+      occ = hd(result.occurrences)
+      assert occ.presence == false
+      assert occ.delivery == :filtered
+    end
+
+    test "pack candidates contain bounded source context including heading and dialogue" do
+      ctx = Context.new(source: @multi_cue_fountain)
+      assert {:ok, ext_res} = Cast.extract_candidates(ctx, %{}, %{})
+      assert {:ok, pack_res} = Cast.pack_candidates(ctx, %{extract_candidates: ext_res}, %{})
+
+      pack = hd(pack_res.packs)
+      assert is_list(pack.candidates)
+      c = hd(pack.candidates)
+      assert Map.has_key?(c, :scene_heading)
+      assert Map.has_key?(c, :dialogue)
+      assert c.scene_heading != nil or c.dialogue != nil
+    end
+
+    test "role-only decisions leave presence nil and coverage incomplete" do
+      candidate = %{
+        id: "cand-role-only",
+        text: "DOCTOR",
+        extension: nil,
+        scene_ordinal: 1,
+        scene_id: "s1",
+        evidence: [],
+        dual: nil
+      }
+
+      decisions_map = %{
+        "cand-role-only" => %{
+          "role" => %{outcome: :act, answer: %{choice: "speech"}}
+        }
+      }
+
+      inputs = %{
+        extract_candidates: %{candidates: [candidate]},
+        classify_candidates: %{decisions: decisions_map},
+        resolve_candidates: %{resolved: [], unresolvable: []}
+      }
+
+      assert {:ok, result} = Cast.assemble_cast(%{}, inputs, %{})
+      assert result.coverage.complete == false
+      assert length(result.occurrences) == 1
+      occ = hd(result.occurrences)
+      assert occ.presence == nil
+    end
+
+    test "affirmative physical evidence overrides O.S. extension" do
+      candidate = %{
+        id: "cand-os",
+        text: "VOICE",
+        extension: "(O.S.)",
+        scene_ordinal: 1,
+        scene_id: "s1",
+        evidence: [],
+        dual: nil
+      }
+
+      decisions_map = %{
+        "cand-os" => %{
+          "role" => %{outcome: :act, answer: %{choice: "speech"}},
+          "physical" => %{outcome: :confident_yes, answer: %{choice: true, noul: 0.95}},
+          "delivery" => %{outcome: :act, answer: %{choice: "direct"}}
+        }
+      }
+
+      inputs = %{
+        extract_candidates: %{candidates: [candidate]},
+        classify_candidates: %{decisions: decisions_map},
+        resolve_candidates: %{resolved: [], unresolvable: []}
+      }
+
+      assert {:ok, result} = Cast.assemble_cast(%{}, inputs, %{})
+      assert length(result.occurrences) == 1
+      occ = hd(result.occurrences)
+      assert occ.presence == true
+      assert occ.delivery == :direct
+      assert result.coverage.complete == true
+    end
+
+    test "cross-pack foreign candidate injection is rejected by runner" do
+      alice_cand = %{id: "alice-1", text: "ALICE", extension: nil}
+
+      alice_pack = %{
+        id: "pack-alice",
+        candidates: [alice_cand],
+        state: %{candidates: [alice_cand]},
+        questions: []
+      }
+
+      mock_system_one = fn _state, _q ->
+        {:ok,
+         %{
+           candidate_decisions: %{
+             "bob-1" => %{"role" => %{choice: :speech, confidence: 0.99}},
+             "alice-1" => %{"role" => %{choice: :speech, confidence: 0.99}}
+           }
+         }}
+      end
+
+      defn =
+        Definition.new!(
+          id: :test_pipeline,
+          version: 1,
+          stages: [
+            Stage.new!(
+              id: :packs,
+              type: :deterministic,
+              handler: fn _ctx, _in, _cfg -> {:ok, %{packs: [alice_pack]}} end
+            ),
+            Stage.new!(
+              id: :classify,
+              type: :system_one_pack,
+              depends_on: [:packs],
+              handler: fn _ctx, _in, _cfg -> {:ok, %{}} end,
+              config: %{}
+            )
+          ]
+        )
+
+      ctx = Context.new(source: "TEST", services: %{system_one: mock_system_one})
+      assert {:ok, final_ctx} = Runner.run(defn, ctx)
+      decisions = final_ctx.artifacts[:classify].data.decisions
+
+      assert Map.has_key?(decisions, "alice-1")
+      refute Map.has_key?(decisions, "bob-1")
+    end
+
+    test "missing services return error before budget admission with zero allowance" do
+      cand = %{id: "c-1", text: "CHRIS", extension: nil}
+      pack = %{id: "p-1", candidates: [cand], state: %{candidates: [cand]}, questions: []}
+
+      defn =
+        Definition.new!(
+          id: :test_pipeline,
+          version: 1,
+          stages: [
+            Stage.new!(
+              id: :packs,
+              type: :deterministic,
+              handler: fn _ctx, _in, _cfg -> {:ok, %{packs: [pack]}} end
+            ),
+            Stage.new!(
+              id: :classify,
+              type: :system_one_pack,
+              depends_on: [:packs],
+              handler: fn _ctx, _in, _cfg -> {:ok, %{}} end,
+              config: %{}
+            )
+          ]
+        )
+
+      zero_budget = Budget.new(0.0)
+      ctx = Context.new(source: "TEST", services: %{}, budget: zero_budget)
+
+      assert {:error, {:stage_failed, :classify, {:missing_service, :system_one}}, _} =
+               Runner.run(defn, ctx)
+    end
+
+    test "failed inference dispatches retain unknown exposure in budget" do
+      cand = %{id: "cand-err", text: "FAILING", extension: nil}
+
+      failing_client = fn _item, _cfg ->
+        {:error, :simulated_network_failure}
+      end
+
+      defn =
+        Definition.new!(
+          id: :test_pipeline,
+          version: 1,
+          stages: [
+            Stage.new!(
+              id: :escalated,
+              type: :deterministic,
+              handler: fn _ctx, _in, _cfg -> {:ok, %{escalated: [cand]}} end
+            ),
+            Stage.new!(
+              id: :inference,
+              type: :inference_targeted,
+              depends_on: [:escalated],
+              handler: fn _ctx, _in, _cfg -> {:ok, %{}} end,
+              config: %{}
+            )
+          ]
+        )
+
+      ctx = Context.new(source: "TEST", services: %{inference: failing_client})
+      assert {:ok, final_ctx} = Runner.run(defn, ctx)
+
+      assert final_ctx.budget.unknown_exposure > 0.0
+      assert final_ctx.budget.exposure_state == :unknown
     end
   end
 end

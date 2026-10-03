@@ -69,4 +69,78 @@ defmodule Fount.Intelligence.Pipelines.PrintedTextTest do
       assert finale != nil
     end
   end
+
+  describe "Phase 1 regression reproduction: reviewed prose candidate span collapse" do
+    test "reproduces collapse of distinct prose substring spans into parent element spans" do
+      # Single action element with multiple distinct phrases
+      source = "MUSIC / COMMUNITY / ADAPTIVE SYSTEMS."
+      {:ok, screenplay} = Fount.parse(source)
+      elem = hd(screenplay.ir.elements)
+
+      ctx = Context.new(source: source, opts: [screenplay: screenplay])
+
+      # Exact substring spans as extracted by Cast prose extraction:
+      # "MUSIC" -> byte_start: 0, byte_end: 5
+      # "COMMUNITY" -> byte_start: 8, byte_end: 17
+      # "ADAPTIVE SYSTEMS" -> byte_start: 20, byte_end: 36
+      # Parent element spans: 0..37
+      cast_input = %{
+        printed_documents: [
+          %{
+            element_id: elem.id,
+            scene_ordinal: 1,
+            evidence: %{
+              element_id: elem.id,
+              quote: "MUSIC",
+              byte_start: 0,
+              byte_end: 5
+            }
+          },
+          %{
+            element_id: elem.id,
+            scene_ordinal: 1,
+            evidence: %{
+              element_id: elem.id,
+              quote: "COMMUNITY",
+              byte_start: 8,
+              byte_end: 17
+            }
+          },
+          %{
+            element_id: elem.id,
+            scene_ordinal: 1,
+            evidence: %{
+              element_id: elem.id,
+              quote: "ADAPTIVE SYSTEMS",
+              byte_start: 20,
+              byte_end: 36
+            }
+          }
+        ]
+      }
+
+      # Run extract_non_characters with cast input containing reviewed candidates
+      assert {:ok, result} =
+               PrintedText.extract_non_characters(ctx, %{assemble_cast: cast_input}, %{})
+
+      candidates = result.candidates
+      assert length(candidates) == 3
+
+      # Verify that before the Phase 2 fix, reviewed_printed_candidate collapsed
+      # all 3 candidates to the parent element's content_span and source_span (0..37)
+      # rather than preserving their exact mention substring offsets (0..5, 8..17, 20..36).
+      for c <- candidates do
+        assert c.content_span.byte_start == elem.content_span.byte_start
+        assert c.content_span.byte_end == elem.content_span.byte_end
+        assert c.source_span.byte_start == elem.source_span.byte_start
+        assert c.source_span.byte_end == elem.source_span.byte_end
+      end
+
+      # All 3 distinct candidates currently share identical content spans
+      content_spans =
+        Enum.map(candidates, fn c -> {c.content_span.byte_start, c.content_span.byte_end} end)
+
+      assert length(Enum.uniq(content_spans)) == 1
+    end
+  end
 end

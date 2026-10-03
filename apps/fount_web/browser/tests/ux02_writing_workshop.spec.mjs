@@ -234,12 +234,20 @@ test('UX02 selected alternatives preserve exact protections and save auditioned 
   await expect(page.getByRole('region',{name:'Candidate audition'})).toContainText('He said eleven.');
   const originalCount=await page.locator('.related-candidate').count();
   const selected=page.locator('.related-candidate').first();
+  const originalCandidateId=await selected.locator('input[name="candidate[id]"]').inputValue();
+  const existingCandidateIds=await page.locator('.related-candidate input[name="candidate[id]"]').evaluateAll(nodes=>nodes.map(node=>node.value));
   await selected.locator('input[name="candidate[groups][]"]').first().check();
   await selected.getByRole('button',{name:'Save selected changes as related proposal'}).click();
   await expect(page.locator('.related-candidate')).toHaveCount(originalCount+1);
-  const sources=page.locator('.candidate-combine-source');
-  await sources.first().locator('input[type=checkbox]').first().check();
-  await sources.last().locator('input[type=checkbox]').nth(1).check();
+  const selectedCandidateId=await page.locator('.related-candidate input[name="candidate[id]"]').evaluateAll(
+    (nodes, existing)=>nodes.map(node=>node.value).find(id=>!existing.includes(id)), existingCandidateIds);
+  expect(selectedCandidateId).toBeTruthy();
+  // Recombine the selected first group with the original proposal's second
+  // group, identifying both proposals independently of storage/list order.
+  const firstGroup=page.locator(`input[name="combine[groups][${selectedCandidateId}][]"]`).first();
+  const secondGroup=page.locator(`input[name="combine[groups][${originalCandidateId}][]"]`).nth(1);
+  await firstGroup.check();
+  await secondGroup.check();
   await page.getByRole('button',{name:'Save recombined proposal'}).click();
   await expect(page.locator('.related-candidate')).toHaveCount(originalCount+2);
   await page.setViewportSize({width:390,height:844}); await capture(page,'ux02-phone-proposal-review');

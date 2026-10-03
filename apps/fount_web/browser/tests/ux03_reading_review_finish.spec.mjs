@@ -75,6 +75,25 @@ test('UX03 Reading is calm, exact search is source-bound, and narrow comparison 
   await papers.first().hover();
   await page.mouse.wheel(0, 60);
   await expect.poll(() => papers.evaluateAll(([left, right]) => left.scrollTop > 0 && right.scrollTop > 0)).toBe(true);
+  await page.getByRole('link', {name:'Current draft', exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/p/${key}$`));
+  await expect(page.locator('#source-comparison')).toHaveCount(0);
+  await expect(page.locator('.named-source-picker [aria-current="page"]')).toHaveText('Current draft');
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(readingDocument);
+  await page.goBack();
+  await expect(page).toHaveURL(/source=working/);
+  await expect(page.locator('#source-comparison')).toBeVisible();
+  await page.goForward();
+  await expect(page.locator('#source-comparison')).toHaveCount(0);
+  await page.getByRole('link', {name:'Working draft', exact:true}).click();
+  await expect(page.locator('#source-comparison')).toBeVisible();
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(readingDocument);
+  expect(await papers.evaluateAll(([left,right]) => {
+    left.scrollTop = 80;
+    left.dispatchEvent(new Event('scroll'));
+    return left.scrollTop > 0 && right.scrollTop > 0;
+  })).toBe(true);
+
   await page.setViewportSize({width: 390, height: 844});
   await expect(page.locator('.source-comparison__tabs')).toBeVisible();
   await page.locator('label[for="compare-proposed"]').click();

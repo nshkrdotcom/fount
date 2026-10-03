@@ -41,7 +41,7 @@ defmodule FountWeb.ViewerLive do
     if socket.assigns[:project] do
       source =
         ProjectContext.source_token(
-          Map.get(params, "source", socket.assigns.selected_source.token)
+          Map.get(params, "source", "current")
         )
 
       case ProjectContext.load(socket.assigns.current_owner, socket.assigns.project["key"],

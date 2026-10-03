@@ -184,4 +184,123 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
       end
     end
   end
+
+  describe "Phase 1 reproduction: duplicate_identity_support collision" do
+    test "reproduces handle collision when multiple printed entities inherit parent element span" do
+      fountain = """
+      INT. COFFEE SHOP - DAY
+
+      ALICE
+      Look at this.
+
+      On the table:
+      TITLE: FIRST TITLE
+      TITLE: SECOND TITLE
+      And more papers.
+      """
+
+      mock_system_one = fn state, _questions ->
+        if is_map(state) and Map.has_key?(state, :candidates) do
+          candidate_decisions =
+            Map.new(state.candidates, fn c ->
+              id = c[:id] || c["id"]
+
+              {to_string(id),
+               %{
+                 "role" => %{choice: :speech, confidence: 0.98, probabilities: %{:speech => 0.98}},
+                 "physical" => %{noul: 0.95},
+                 "delivery" => %{
+                   choice: :direct,
+                   confidence: 0.98,
+                   probabilities: %{:direct => 0.98}
+                 }
+               }}
+            end)
+
+          {:ok, %{candidate_decisions: candidate_decisions}}
+        else
+          {:ok, %{outcome: :act, score: 0.95, answer: %{choice: :same_person, noul: 0.95}}}
+        end
+      end
+
+      opts = [
+        services: %{
+          system_one: mock_system_one,
+          observe: mock_system_one,
+          inference: fn item, _cfg ->
+            {:ok, item, %{"role" => "speech", "status" => "resolved"}}
+          end
+        },
+        metadata: %{
+          project_id: "00000000-0000-0000-0000-000000000001",
+          screenplay_id: "00000000-0000-0000-0000-000000000002",
+          revision_id: "00000000-0000-0000-0000-000000000003"
+        }
+      ]
+
+      assert {:ok, canonical} = ScreenplayImport.run(fountain, opts)
+
+      # 1. Identify distinct document entities extracted from the same action paragraph
+      doc_entities =
+        Enum.filter(canonical["entities"], &(&1["kind"] == "document_text"))
+
+      assert length(doc_entities) >= 2
+      labels = Enum.map(doc_entities, & &1["label"])
+      assert "FIRST TITLE" in labels
+      assert "SECOND TITLE" in labels
+
+      # 2. Check support sets for each document entity
+      assessment_meta = %{
+        "project_id" => "00000000-0000-0000-0000-000000000001",
+        "revision_id" => "00000000-0000-0000-0000-000000000003"
+      }
+
+      entity_supports =
+        Map.new(doc_entities, fn entity ->
+          occs =
+            Enum.filter(canonical["occurrences"], &(&1["entity_id"] == entity["local_id"]))
+
+          support =
+            ImportIdentity.support_set(
+              entity["kind"],
+              occs,
+              canonical["span_bindings"]
+            )
+
+          handle =
+            ImportIdentity.handle(
+              assessment_meta,
+              entity,
+              occs,
+              canonical["span_bindings"]
+            )
+
+          {entity["label"], {support, handle}}
+        end)
+
+      {first_support, first_handle} = entity_supports["FIRST TITLE"]
+      {second_support, second_handle} = entity_supports["SECOND TITLE"]
+
+      # Both distinct entities produce the exact same support set because they inherited the parent element span
+      assert first_support == second_support
+      assert first_handle == second_handle
+
+      # Computing all entity handles reproduces the uniqueness violation that causes
+      # FountWeb.SemanticStore to abort with {:error, :duplicate_identity_support}
+      all_handles =
+        Enum.map(canonical["entities"], fn entity ->
+          occs =
+            Enum.filter(canonical["occurrences"], &(&1["entity_id"] == entity["local_id"]))
+
+          ImportIdentity.handle(
+            assessment_meta,
+            entity,
+            occs,
+            canonical["span_bindings"]
+          )
+        end)
+
+      assert length(all_handles) != length(Enum.uniq(all_handles))
+    end
+  end
 end

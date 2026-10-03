@@ -1061,5 +1061,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     |> ensure_string_keys()
   end
 
+  defp ensure_string_keys(val) when is_boolean(val) or is_nil(val), do: val
+  defp ensure_string_keys(val) when is_atom(val), do: Atom.to_string(val)
   defp ensure_string_keys(val), do: val
 end

@@ -51,6 +51,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
              result["unresolved"]
 
     assert explanation =~ "Printed entity candidate"
+    assert Jason.decode!(Jason.encode!(result)) == result
   end
 
   describe "definition/1" do

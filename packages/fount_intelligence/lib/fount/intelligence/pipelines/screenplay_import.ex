@@ -1,0 +1,212 @@
+defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
+  @moduledoc """
+  Unified Master Screenplay Semantic Import Pipeline (semantic_import_v2).
+
+  Composes all domain pipelines (Cast, Locations, Printed Text / Non-Characters,
+  and Cross-Scene Identity) into a single, fully-observable, topologically-ordered
+  execution graph.
+
+  Produces a complete semantic assessment artifact conforming to schema version 2.
+  """
+
+  @behaviour Fount.Intelligence.Pipeline.StageHandler
+
+  alias Fount.Intelligence.Pipeline.{Definition, Stage}
+  alias Fount.Intelligence.Pipelines.{Cast, Identity, Locations, PrintedText, Questions}
+
+  @doc "Builds the master screenplay import pipeline definition."
+  @spec definition(keyword()) :: Definition.t()
+  def definition(opts \\ []) do
+    Definition.new!(
+      id: :screenplay_import_pipeline,
+      version: 2,
+      name: "Unified Master Screenplay Semantic Import Pipeline (v2)",
+      stages: [
+        # --- Domain 1: Cast & Characters ---
+        Stage.new!(
+          id: :extract_candidates,
+          type: :deterministic,
+          handler: &Cast.extract_candidates/3
+        ),
+        Stage.new!(
+          id: :pack_candidates,
+          type: :deterministic,
+          depends_on: [:extract_candidates],
+          handler: &Cast.pack_candidates/3,
+          config: %{target_pack_size: Keyword.get(opts, :cast_pack_size, 20)}
+        ),
+        Stage.new!(
+          id: :classify_candidates,
+          type: :system_one_pack,
+          depends_on: [:pack_candidates],
+          handler: Cast,
+          config: %{
+            questions: Questions.Cast.prepared(),
+            concurrency: Keyword.get(opts, :concurrency, 16),
+            gating: %{act_threshold: 0.90, review_threshold: 0.72, margin: 0.25}
+          }
+        ),
+        Stage.new!(
+          id: :resolve_candidates,
+          type: :inference_targeted,
+          depends_on: [:classify_candidates],
+          handler: Cast,
+          config: %{concurrency: Keyword.get(opts, :inference_concurrency, 4)}
+        ),
+        Stage.new!(
+          id: :assemble_cast,
+          type: :assembly,
+          depends_on: [:extract_candidates, :classify_candidates, :resolve_candidates],
+          handler: &Cast.assemble_cast/3
+        ),
+
+        # --- Domain 2: Locations & Scene Headings ---
+        Stage.new!(
+          id: :extract_headings,
+          type: :deterministic,
+          handler: &Locations.extract_headings/3,
+          config: Map.new(opts)
+        ),
+        Stage.new!(
+          id: :canonicalize_locations,
+          type: :deterministic,
+          depends_on: [:extract_headings],
+          handler: &Locations.canonicalize_locations/3
+        ),
+        Stage.new!(
+          id: :assemble_locations,
+          type: :assembly,
+          depends_on: [:extract_headings, :canonicalize_locations],
+          handler: &Locations.assemble_locations/3
+        ),
+
+        # --- Domain 3: Printed Text, Documents & Organizations ---
+        Stage.new!(
+          id: :extract_non_characters,
+          type: :deterministic,
+          handler: &PrintedText.extract_non_characters/3
+        ),
+        Stage.new!(
+          id: :classify_entities,
+          type: :deterministic,
+          depends_on: [:extract_non_characters],
+          handler: &PrintedText.classify_entities/3
+        ),
+        Stage.new!(
+          id: :assemble_entities,
+          type: :assembly,
+          depends_on: [:extract_non_characters, :classify_entities],
+          handler: &PrintedText.assemble_entities/3
+        ),
+
+        # --- Domain 4: Cross-Scene Identity & Alias Matching ---
+        Stage.new!(
+          id: :generate_pairs,
+          type: :deterministic,
+          depends_on: [:assemble_cast],
+          handler: &Identity.generate_pairs/3
+        ),
+        Stage.new!(
+          id: :verify_pairs,
+          type: :system_one_pack,
+          depends_on: [:generate_pairs],
+          handler: Identity,
+          config: %{
+            questions: Questions.Identity.prepared(),
+            concurrency: Keyword.get(opts, :identity_concurrency, 8),
+            gating: %{act_threshold: 0.85, review_threshold: 0.65, margin: 0.20}
+          }
+        ),
+        Stage.new!(
+          id: :assemble_identities,
+          type: :assembly,
+          depends_on: [:generate_pairs, :verify_pairs],
+          handler: &Identity.assemble_identities/3
+        ),
+
+        # --- Master Import Assembly ---
+        Stage.new!(
+          id: :assemble_master_import,
+          type: :assembly,
+          depends_on: [
+            :assemble_cast,
+            :assemble_locations,
+            :assemble_entities,
+            :assemble_identities
+          ],
+          handler: &__MODULE__.assemble_master_import/3
+        )
+      ]
+    )
+  end
+
+  @impl Fount.Intelligence.Pipeline.StageHandler
+  def execute(_context, _inputs, _config), do: {:ok, %{}}
+
+  # ============================================================================
+  # Master Assessment Assembly
+  # ============================================================================
+
+  @doc "Assembles all domain outputs into the final semantic_import_v2 assessment structure."
+  def assemble_master_import(context, inputs, _config) do
+    cast_data = inputs[:assemble_cast] || %{}
+    locations_data = inputs[:assemble_locations] || %{}
+    non_char_data = inputs[:assemble_entities] || %{}
+    identity_data = inputs[:assemble_identities] || %{}
+
+    # Canonical characters unified by Identity clustering
+    canonical_characters = Map.get(identity_data, :canonical_characters, Map.get(cast_data, :characters, []))
+    occurrences = Map.get(cast_data, :occurrences, [])
+    locations = Map.get(locations_data, :locations, [])
+    headings = Map.get(locations_data, :headings, [])
+    documents = Map.get(non_char_data, :documents, [])
+    organizations = Map.get(non_char_data, :organizations, [])
+    temporal_links = Map.get(identity_data, :temporal_version_links, [])
+    family_links = Map.get(identity_data, :family_relative_links, [])
+
+    # Master summary
+    summary = %{
+      character_count: length(canonical_characters),
+      speaker_turn_count: length(occurrences),
+      location_count: length(locations),
+      scene_heading_count: length(headings),
+      document_count: length(documents),
+      organization_count: length(organizations),
+      temporal_version_count: length(temporal_links),
+      family_relationship_count: length(family_links),
+      total_entities: length(canonical_characters) + length(locations) + length(documents) + length(organizations)
+    }
+
+    # Verify coverage across all domain components
+    coverage_complete =
+      get_in(cast_data, [:coverage, :complete]) != false and
+      get_in(locations_data, [:coverage, :complete]) != false and
+      get_in(identity_data, [:coverage, :complete]) != false
+
+    assessment = %{
+      schema_version: "semantic_import_v2",
+      pipeline_id: :screenplay_import_pipeline,
+      generated_at_ms: System.system_time(:millisecond),
+      summary: summary,
+      characters: canonical_characters,
+      speaker_occurrences: occurrences,
+      locations: locations,
+      scene_headings: headings,
+      documents: documents,
+      organizations: organizations,
+      temporal_versions: temporal_links,
+      family_relationships: family_links,
+      budget_settlement: if(context.budget, do: Map.from_struct(context.budget), else: nil),
+      coverage: %{
+        complete: coverage_complete,
+        unassessed: %{
+          cast: get_in(cast_data, [:coverage, :unassessed_cues]) || [],
+          headings: get_in(locations_data, [:coverage, :unparsed_headings]) || [],
+          identity: get_in(identity_data, [:coverage, :unresolved_pairs]) || []
+        }
+      }
+    }
+
+    {:ok, assessment}
+  end
+end

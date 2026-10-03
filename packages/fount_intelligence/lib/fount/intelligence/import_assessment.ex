@@ -420,6 +420,41 @@ defmodule Fount.Intelligence.ImportAssessment do
     Enum.reverse(summary)
   end
 
+  @doc "Bounded queryable cue and entity failure locations; never includes source quotes or labels."
+  def validation_diagnostics(object, chunk, binding) do
+    object = if is_map(object), do: object, else: %{}
+    spans = span_index(chunk)
+    entities = if is_list(object["entities"]), do: object["entities"], else: []
+    invalid = Enum.reject(entities, &valid_entity?(&1, spans))
+
+    ImportCueDecisions.diagnostics(object, chunk, binding)
+    |> Map.put("entity_errors", Enum.take(invalid, 4) |> Enum.map(&entity_diagnostic(&1, spans)))
+    |> Map.put("entity_errors_truncated", max(length(invalid) - 4, 0))
+  end
+
+  defp entity_diagnostic(entity, spans) when is_map(entity) do
+    evidence = if is_list(entity["evidence"]), do: entity["evidence"], else: []
+    invalid = Enum.find(evidence, &(not valid_evidence?(&1, spans)))
+
+    %{
+      "entity_id" => if(nonempty(entity["local_id"], 120), do: entity["local_id"]),
+      "invalid_fields" => entity_error_fields(entity, spans),
+      "evidence_range" => diagnostic_range(invalid)
+    }
+  end
+
+  defp entity_diagnostic(_, _spans), do: %{"entity_id" => nil, "invalid_fields" => ["object"]}
+
+  defp diagnostic_range(row) when is_map(row) do
+    Map.take(row, ~w(span_id byte_start byte_end))
+    |> Map.filter(fn
+      {"span_id", value} -> nonempty(value, 120)
+      {_key, value} -> is_integer(value) and value >= 0 and value <= 2_147_483_647
+    end)
+  end
+
+  defp diagnostic_range(_), do: nil
+
   @doc "Binds uniquely quoted evidence to exact bytes in its claimed admissible payload span."
   def ground_chunk(object, chunk, binding) when is_map(object) do
     if byte_size(Jason.encode!(object)) > decoded_chunk_limit(binding) do
@@ -846,16 +881,25 @@ defmodule Fount.Intelligence.ImportAssessment do
     end
   end
 
-  defp valid_entity?(entity, spans) when is_map(entity) do
-    exact_keys?(entity, ~w(local_id kind label aliases certainty confidence evidence)) and
-      nonempty(entity["local_id"], 120) and entity["kind"] in @entity_kinds and
-      nonempty(entity["label"], 240) and entity["certainty"] in @certainty and
-      valid_confidence?(entity["confidence"]) and
-      valid_evidence_list?(entity["evidence"], spans, 128) and
-      valid_aliases?(entity["aliases"], spans)
+  defp valid_entity?(entity, spans), do: entity_error_fields(entity, spans) == []
+
+  defp entity_error_fields(entity, spans) when is_map(entity) do
+    [
+      {"keys",
+       exact_keys?(entity, ~w(local_id kind label aliases certainty confidence evidence))},
+      {"local_id", nonempty(entity["local_id"], 120)},
+      {"kind", entity["kind"] in @entity_kinds},
+      {"label", nonempty(entity["label"], 240)},
+      {"certainty", entity["certainty"] in @certainty},
+      {"confidence", valid_confidence?(entity["confidence"])},
+      {"evidence", valid_evidence_list?(entity["evidence"], spans, 128)},
+      {"aliases", valid_aliases?(entity["aliases"], spans)}
+    ]
+    |> Enum.reject(&elem(&1, 1))
+    |> Enum.map(&elem(&1, 0))
   end
 
-  defp valid_entity?(_, _), do: false
+  defp entity_error_fields(_, _spans), do: ["object"]
 
   defp valid_aliases?(aliases, spans) do
     is_list(aliases) and length(aliases) <= 128 and Enum.all?(aliases, &valid_alias?(&1, spans))

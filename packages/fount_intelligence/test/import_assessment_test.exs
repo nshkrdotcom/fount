@@ -87,6 +87,24 @@ defmodule Fount.Intelligence.ImportAssessmentTest do
     end)
   end
 
+  test "entity evidence failures expose bounded IDs, fields and ranges without source text" do
+    chunk = chunk("diagnostic", "MIRA Hello.\nMIRA Again.\n")
+    binding = %{}
+    object = valid_result(chunk, "MIRA")
+    bad = put_in(object, ["entities", Access.at(0), "evidence", Access.at(0), "byte_start"], 1)
+    assert {:error, :invalid_entity} = ImportAssessment.validate_chunk(bad, chunk, binding)
+    diagnostics = ImportAssessment.validation_diagnostics(bad, chunk, binding)
+
+    assert [%{"entity_id" => id, "invalid_fields" => ["evidence"], "evidence_range" => range}] =
+             diagnostics["entity_errors"]
+
+    assert id == hd(object["entities"])["local_id"]
+    assert range["byte_start"] == 1
+    refute Jason.encode!(diagnostics) =~ "Hello."
+    refute Map.has_key?(range, "quote")
+    assert byte_size(Jason.encode!(diagnostics)) < 8_000
+  end
+
   test "unique exact quotes bind prose ranges locally while ambiguity and hidden evidence remain rejected" do
     {:ok, plan} = ImportAssessment.plan_source("A MÁRIA enters.\n")
     [chunk] = plan["chunks"]

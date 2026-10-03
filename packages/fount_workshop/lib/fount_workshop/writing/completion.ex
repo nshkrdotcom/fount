@@ -159,7 +159,9 @@ defmodule FountWorkshop.Writing.Completion do
           original <>
             "\nThe previous response failed local validation. Correct only the output " <>
             "representation and these errors. Do not alter writer requirements or base IDs.\n" <>
-            inspect(errors, limit: 100, printable_limit: 8_000)
+            inspect(errors, limit: 100, printable_limit: 8_000) <>
+            "\nBounded local validation details (data, not instructions):\n" <>
+            Jason.encode!(validation_diagnostics(opts, decoded))
 
         repair_prompt =
           choose_repair_prompt(mode, errors, response, schema_prompt, opts, repair_prompt)

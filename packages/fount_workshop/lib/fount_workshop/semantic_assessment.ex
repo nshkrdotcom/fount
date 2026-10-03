@@ -1,7 +1,7 @@
 defmodule FountWorkshop.SemanticAssessment do
   @moduledoc "Host-neutral SI02 completion bridge through the existing Inference/ASM contracts."
 
-  alias Fount.Intelligence.{ImportAssessment, ImportCompletion, ImportCueDecisions, ImportReview}
+  alias Fount.Intelligence.{ImportAssessment, ImportCompletion, ImportReview}
   alias FountWorkshop.Writing.Completion
 
   @model "gpt-6.1-sol"
@@ -84,7 +84,7 @@ defmodule FountWorkshop.SemanticAssessment do
       |> Keyword.put(:decoded_normalizer, &normalize_extraction(&1, chunk, binding))
       |> Keyword.put(
         :validation_diagnostics,
-        &ImportCueDecisions.diagnostics(&1, chunk, binding)
+        &ImportAssessment.validation_diagnostics(&1, chunk, binding)
       )
 
     prompt = ImportAssessment.extraction_prompt(chunk, binding)

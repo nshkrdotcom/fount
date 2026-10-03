@@ -155,3 +155,6 @@ Negative classifications may retain explicit printed-text/message occurrences re
 
 
 **Build Fountain** uses Core's archival export path. An unchanged Fountain import returns its exact original bytes, including indentation, CRLF, Unicode, outline sections and protected source material. PDF continues to render the selected screenplay through its existing spec rendering path; semantic overlays do not alter that screenplay. These are separate artifact formats with explicit revision/render/checksum metadata.
+
+
+Validation diagnostics also identify up to four invalid entities by local ID, invalid field names and one claimed evidence range, with a truncation count. Quotes and labels are excluded. This distinguishes a cue ownership failure from an entity evidence/alias/shape failure in a queryable record. The same bounded details are supplied to the single permitted repair; immutable older validation records are not rewritten to backfill new diagnostics.

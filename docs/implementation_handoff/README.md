@@ -1,3 +1,7 @@
+# Current semantic remediation handoff
+
+As of 2026-10-03, use [Semantic remediation Phase 5](SEMANTIC_REMEDIATION_PHASE_05.md) for the current import implementation, validation and next work. Phase 5 is complete at local repair commit `3f30970`, confirmed by focused review; remediation Phases 6–8 remain open. The older integration and source handoff below are preserved as historical records.
+
 # Current repository integration note — Run Phase 06
 
 The current repository is **five library packages plus one application host**: `packages/fount`, `packages/fount_observe`, `packages/fount_intelligence`, `packages/fount_workshop`, `packages/fount_run`, and `apps/fount_web`. The host is not a sixth library and is the only project allowed to depend on Phoenix/LiveView. Historical material below predates parts of this topology and remains preserved as provenance rather than current package inventory.

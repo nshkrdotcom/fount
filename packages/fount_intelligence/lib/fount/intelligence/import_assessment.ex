@@ -426,10 +426,16 @@ defmodule Fount.Intelligence.ImportAssessment do
     spans = span_index(chunk)
     entities = if is_list(object["entities"]), do: object["entities"], else: []
     invalid = Enum.reject(entities, &valid_entity?(&1, spans))
+    occurrences = if is_list(object["occurrences"]), do: object["occurrences"], else: []
+    kinds = Map.new(Enum.filter(entities, &is_map/1), &{&1["local_id"], &1["kind"]})
+    literals = MapSet.new(Enum.map(binding["literal_elements"] || [], & &1["element_id"]))
+    occurrence_errors = occurrence_diagnostics(occurrences, kinds, spans, literals)
 
     ImportCueDecisions.diagnostics(object, chunk, binding)
     |> Map.put("entity_errors", Enum.take(invalid, 4) |> Enum.map(&entity_diagnostic(&1, spans)))
     |> Map.put("entity_errors_truncated", max(length(invalid) - 4, 0))
+    |> Map.put("occurrence_errors", Enum.take(occurrence_errors, 4))
+    |> Map.put("occurrence_errors_truncated", max(length(occurrence_errors) - 4, 0))
   end
 
   defp entity_diagnostic(entity, spans) when is_map(entity) do
@@ -923,15 +929,67 @@ defmodule Fount.Intelligence.ImportAssessment do
        else: {:error, :invalid_occurrence}
   end
 
-  defp valid_occurrence?(row, kinds, spans, literal_ids) when is_map(row) do
-    exact_keys?(row, ~w(local_id entity_id role literal_element_id certainty evidence)) and
-      nonempty(row["local_id"], 120) and is_binary(kinds[row["entity_id"]]) and
-      row["role"] in @roles and valid_literal_id?(row["literal_element_id"], literal_ids) and
-      compatible_role?(kinds[row["entity_id"]], row["role"]) and
-      row["certainty"] in @certainty and valid_evidence_list?(row["evidence"], spans, 32)
+  defp valid_occurrence?(row, kinds, spans, literal_ids),
+    do: occurrence_error_fields(row, kinds, spans, literal_ids) == []
+
+  defp occurrence_error_fields(row, kinds, spans, literal_ids) when is_map(row) do
+    [
+      {"keys",
+       exact_keys?(row, ~w(local_id entity_id role literal_element_id certainty evidence))},
+      {"local_id", nonempty(row["local_id"], 120)},
+      {"entity_id", is_binary(kinds[row["entity_id"]])},
+      {"role", row["role"] in @roles},
+      {"literal_element_id", valid_literal_id?(row["literal_element_id"], literal_ids)},
+      {"entity_role", compatible_role?(kinds[row["entity_id"]], row["role"])},
+      {"certainty", row["certainty"] in @certainty},
+      {"evidence", valid_evidence_list?(row["evidence"], spans, 32)}
+    ]
+    |> Enum.reject(&elem(&1, 1))
+    |> Enum.map(&elem(&1, 0))
   end
 
-  defp valid_occurrence?(_, _, _, _), do: false
+  defp occurrence_error_fields(_, _, _, _), do: ["object"]
+
+  defp occurrence_diagnostics(rows, kinds, spans, literals) do
+    duplicates = rows |> Enum.filter(&is_map/1) |> Enum.frequencies_by(& &1["local_id"])
+
+    conflicts =
+      rows
+      |> Enum.filter(&(is_map(&1) and not is_nil(&1["literal_element_id"])))
+      |> Enum.group_by(& &1["literal_element_id"], & &1["entity_id"])
+      |> Map.filter(fn {_id, entities} -> length(Enum.uniq(entities)) > 1 end)
+
+    Enum.flat_map(rows, fn row ->
+      fields = occurrence_error_fields(row, kinds, spans, literals)
+
+      fields =
+        if is_map(row), do: occurrence_conflicts(fields, row, duplicates, conflicts), else: fields
+
+      if fields == [], do: [], else: [occurrence_diagnostic(row, fields, spans)]
+    end)
+  end
+
+  defp occurrence_conflicts(fields, row, duplicates, conflicts) do
+    fields =
+      if duplicates[row["local_id"]] > 1, do: fields ++ ["duplicate_local_id"], else: fields
+
+    if Map.has_key?(conflicts, row["literal_element_id"]),
+      do: fields ++ ["literal_ownership"],
+      else: fields
+  end
+
+  defp occurrence_diagnostic(row, fields, spans) when is_map(row) do
+    evidence = if is_list(row["evidence"]), do: row["evidence"], else: []
+
+    %{
+      "occurrence_id" => if(nonempty(row["local_id"], 120), do: row["local_id"]),
+      "entity_id" => if(nonempty(row["entity_id"], 120), do: row["entity_id"]),
+      "invalid_fields" => fields,
+      "evidence_range" => diagnostic_range(Enum.find(evidence, &(not valid_evidence?(&1, spans))))
+    }
+  end
+
+  defp occurrence_diagnostic(_, fields, _spans), do: %{"invalid_fields" => fields}
 
   defp literal_ownership_valid?(rows) do
     rows
@@ -1427,7 +1485,7 @@ defmodule Fount.Intelligence.ImportAssessment do
   defp compatible_role?(_kind, "mentioned"), do: true
 
   defp compatible_role?("character", role)
-       when role in ~w(speaker physical_presence message_sender), do: true
+       when role in ~w(speaker physical_presence message_sender printed_text), do: true
 
   defp compatible_role?("organization", role) when role in ~w(message_sender printed_text),
     do: true

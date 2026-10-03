@@ -335,6 +335,30 @@ defmodule Fount.Intelligence.ImportAssessmentTest do
     assert hd(result["occurrences"])["role"] == "printed_text"
   end
 
+  test "a real character may appear in printed script text without claiming speech" do
+    input = chunk("printed-script", "MILO")
+    result = valid_result(input, "MILO", "milo", "character", "printed_text")
+    assert :ok = ImportAssessment.validate_chunk(result, input)
+    refute Enum.any?(result["occurrences"], &(&1["role"] == "speaker"))
+  end
+
+  test "occurrence diagnostics identify invalid role, evidence and duplicate ownership without quotes" do
+    input = chunk("occurrence-diagnostics", "WORK ORDER")
+    result = valid_result(input, "WORK ORDER", "document", "document_text", "speaker")
+    assert {:error, :invalid_occurrence} = ImportAssessment.validate_chunk(result, input)
+    diagnostics = ImportAssessment.validation_diagnostics(result, input, %{})
+    assert [error] = diagnostics["occurrence_errors"]
+    assert error["invalid_fields"] == ["entity_role"]
+    assert error["occurrence_id"] == hd(result["occurrences"])["local_id"]
+    refute Jason.encode!(diagnostics) =~ "WORK ORDER"
+    duplicate = Map.update!(result, "occurrences", &(&1 ++ &1))
+
+    assert Enum.all?(
+             ImportAssessment.validation_diagnostics(duplicate, input, %{})["occurrence_errors"],
+             &("duplicate_local_id" in &1["invalid_fields"])
+           )
+  end
+
   test "processed chunks with explicitly omitted payload remain partial" do
     input = chunk("chunk-1", "MIRA")
     result = valid_result(input, "MIRA")

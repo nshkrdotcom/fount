@@ -143,7 +143,7 @@ The provider wire schema `semantic_import_completion_v1` requires a fixed `cue_c
 
 For prose evidence, an incorrect byte range can be corrected only when the unchanged quote occurs exactly once in its unchanged payload span and passes protected-material/UTF-8 checks. Ambiguous, absent, context-only or hidden evidence is rejected. Transport responses remain immutable; validation records the decoded and normalized hashes in `evidence_normalization`. This corrects byte arithmetic without manufacturing semantic evidence.
 
-Semantic timeouts have an uncertain acknowledgement: the request status is `unknown`, its bounded diagnostics remain queryable, usage stays reserved, and automatic replay is fenced. A late known response may settle that same request. A fresh user-requested assessment is a separate attempt with history; timeout does not imply the provider performed no work.
+Semantic timeouts, adapter exceptions and provider errors without a known rejection/no-dispatch cause have an uncertain acknowledgement: the request status is `unknown`, its bounded diagnostics remain queryable, usage stays reserved, and automatic replay is fenced. A late known response may settle that same request. A fresh user-requested assessment is a separate attempt with history; timeout does not imply the provider performed no work.
 
 The current Inference ASM adapter populates `Response.model` from the requested model before considering any provider result. Consequently the stored model confirms the explicit CLI policy, not independent provider attestation. Missing/mismatched response-field checks are tested, but real returned-model attestation remains a dependency limitation and must not be claimed from this echoed field.
 

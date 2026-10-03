@@ -368,7 +368,7 @@ defmodule FountWorkshop.Writing.Completion do
   defp maybe_transport_retry(client, request, options, state, {:error, error} = result) do
     limit = Keyword.get(state.opts, :transient_retries, 0)
 
-    if transient_error?(error) and not uncertain_timeout?(error, state.opts) and
+    if transient_error?(error) and not uncertain_provider_outcome?(error, state.opts) and
          state.transport_retry < limit do
       request_completion(client, request, options, %{
         state
@@ -412,7 +412,7 @@ defmodule FountWorkshop.Writing.Completion do
 
   defp dispatch_result({:error, %Inference.Error{category: category} = error}, opts),
     do: %{
-      "status" => if(uncertain_timeout?(error, opts), do: "unknown", else: "error"),
+      "status" => if(uncertain_provider_outcome?(error, opts), do: "unknown", else: "error"),
       "category" => to_string(category),
       "diagnostics" => provider_diagnostics(error)
     }
@@ -468,13 +468,25 @@ defmodule FountWorkshop.Writing.Completion do
   defp json_value(value) when is_atom(value) and not is_nil(value), do: Atom.to_string(value)
   defp json_value(value), do: value
 
-  defp uncertain_timeout?(%Inference.Error{category: :timeout}, opts),
-    do: Keyword.get(opts, :uncertain_transport_timeout, false)
+  defp uncertain_provider_outcome?(%Inference.Error{} = error, opts),
+    do: Keyword.get(opts, :uncertain_transport_errors, false) and uncertain_error?(error)
 
-  defp uncertain_timeout?(_, _opts), do: false
+  defp uncertain_provider_outcome?(_, _opts), do: false
+
+  defp uncertain_error?(%Inference.Error{category: category})
+       when category in [:timeout, :adapter_exception], do: true
+
+  defp uncertain_error?(%Inference.Error{category: :provider_error} = error) do
+    diagnostics = provider_diagnostics(error)
+
+    diagnostics["local_code"] != "executable_not_found" and
+      diagnostics["http_status"] not in [400, 401, 403, 404, 422, 429]
+  end
+
+  defp uncertain_error?(_), do: false
 
   defp safe_provider_error(error, opts) do
-    if uncertain_timeout?(error, opts),
+    if uncertain_provider_outcome?(error, opts),
       do: :ambiguous_provider_outcome,
       else: safe_provider_error(error)
   end

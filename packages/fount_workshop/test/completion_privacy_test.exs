@@ -31,7 +31,8 @@ defmodule FountWorkshop.CompletionPrivacyTest do
     assert {:error, {:completion_provider_error, :provider_error}, []} =
              Completion.complete(client, "Synthetic", %{"type" => "object"}, fn _ -> :ok end,
                dispatch_hook: hook,
-               transient_retries: 2
+               transient_retries: 2,
+               uncertain_transport_errors: true
              )
 
     assert_received {:after, %{result: result}}
@@ -69,7 +70,7 @@ defmodule FountWorkshop.CompletionPrivacyTest do
              Completion.complete(client, "Synthetic", %{"type" => "object"}, fn _ -> :ok end,
                dispatch_hook: hook,
                transient_retries: 2,
-               uncertain_transport_timeout: true
+               uncertain_transport_errors: true
              )
 
     assert_received {:after,
@@ -77,5 +78,31 @@ defmodule FountWorkshop.CompletionPrivacyTest do
 
     refute Jason.encode!(result) =~ "private"
     refute_received {:after, _}
+  end
+
+  test "unacknowledged adapter/provider failures are uncertain and never replayed" do
+    for category <- [:adapter_exception, :provider_error] do
+      error = Inference.Error.new(category, :runtime, "private failure", %{})
+
+      client =
+        Inference.Client.new!(adapter: Inference.Adapters.Mock, adapter_opts: [error: error])
+
+      pid = self()
+
+      hook = fn phase, payload ->
+        send(pid, {phase, payload})
+        :ok
+      end
+
+      assert {:error, :ambiguous_provider_outcome, []} =
+               Completion.complete(client, "Synthetic", %{"type" => "object"}, fn _ -> :ok end,
+                 dispatch_hook: hook,
+                 transient_retries: 2,
+                 uncertain_transport_errors: true
+               )
+
+      assert_received {:after, %{result: %{"status" => "unknown"}}}
+      refute_received {:after, _}
+    end
   end
 end

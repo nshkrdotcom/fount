@@ -224,7 +224,7 @@ defmodule FountWorkshop.SemanticAssessment do
       name: name,
       inference_options: [model: @model, options: [reasoning_effort: @effort]],
       decode_repairs: 1,
-      uncertain_transport_timeout: true,
+      uncertain_transport_errors: true,
       force_json_text: Keyword.get(opts, :force_json_text, false),
       max_context_bytes: Keyword.get(opts, :max_context_bytes, 100_000),
       budget: Keyword.get(opts, :budget),

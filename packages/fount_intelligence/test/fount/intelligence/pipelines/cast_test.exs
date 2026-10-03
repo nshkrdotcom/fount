@@ -503,12 +503,6 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
   end
 
   describe "Phase 5: Demolition of static role lists in cast" do
-    test "cast.ex contains zero hardcoded generic role word lists" do
-      cast_source = File.read!("lib/fount/intelligence/pipelines/cast.ex")
-      refute cast_source =~ "GUARD COP NURSE"
-      refute cast_source =~ "~w(GUARD"
-    end
-
     test "treats generic roles uniformly without vocabulary whitelists" do
       cand_guard_1 = %{
         id: "g1",

@@ -258,9 +258,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     Enum.map(raw_occurrences, fn occ ->
       canonical_id = Map.get(id_remap, occ.entity_id, occ.entity_id)
 
-      occ
-      |> Map.put(:entity_id, canonical_id)
-      |> Map.put(:occurrence_id, "#{canonical_id}:occ:#{occ.element_id}")
+      Map.put(occ, :entity_id, canonical_id)
     end)
   end
 
@@ -335,6 +333,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
         identity: identity_complete,
         entities: entities_complete
       },
+      identity: Map.get(identity_data, :coverage, %{}),
       unassessed: %{
         cast: get_in(cast_data, [:coverage, :unassessed_cues]) || [],
         headings: get_in(locations_data, [:coverage, :unparsed_headings]) || [],
@@ -345,11 +344,23 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
   end
 
   defp unassessed_identity(identity_data) do
-    (get_in(identity_data, [:coverage, :unresolved_pairs]) || []) ++
-      (get_in(identity_data, [:coverage, :unassessed_pairs]) || []) ++
+    coverage = Map.get(identity_data, :coverage, %{})
+    deferred_count = Map.get(coverage, :unassessed_pairs_count, 0)
+
+    deferred =
+      if deferred_count > 0,
+        do: [%{reason: :pair_proposal_limit, count: deferred_count}],
+        else: []
+
+    temporal = Map.get(coverage, :temporal_direction_unresolved, [])
+
+    Enum.map(Map.get(coverage, :unresolved_pairs, []), fn id ->
+      if id in temporal, do: %{reason: :temporal_direction_unresolved, pair_id: id}, else: id
+    end) ++
+      deferred ++
       Enum.map(
         Map.get(identity_data, :conflicts, []),
-        &%{reason: :identity_conflict, member_ids: &1.member_ids}
+        &Map.put(&1, :reason, :identity_conflict)
       )
   end
 
@@ -892,6 +903,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
       "complete" => Map.get(raw_coverage, :complete) == true,
       "domains" => ensure_string_keys(Map.get(raw_coverage, :domains, %{})),
       "unassessed" => ensure_string_keys(Map.get(raw_coverage, :unassessed, %{})),
+      "identity" => ensure_string_keys(Map.get(raw_coverage, :identity, %{})),
       "processed_span_ids" => Map.keys(span_bindings)
     }
   end
@@ -950,8 +962,28 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     %{
       "span_ids" => ["source"],
       "entity_ids" => ids,
-      "reason_code" => "identity_conflict",
-      "explanation" => "Accepted identity edges contradict a distinct-person decision."
+      "reason_code" => "conflicting_evidence",
+      "explanation" => "Accepted identity decisions are incompatible."
+    }
+  end
+
+  defp format_unresolved_pair(%{reason: :pair_proposal_limit, count: count}) do
+    %{
+      "span_ids" => ["source"],
+      "entity_ids" => [],
+      "reason_code" => "unsupported_scope",
+      "explanation" =>
+        "#{count} identity obligations were deferred by the pair proposal limit; coverage.identity.proposal_inventory retains the full inventory."
+    }
+  end
+
+  defp format_unresolved_pair(%{reason: :temporal_direction_unresolved, pair_id: id}) do
+    %{
+      "span_ids" => ["source"],
+      "entity_ids" => [],
+      "reason_code" => "insufficient_evidence",
+      "explanation" =>
+        "Temporal relationship #{id} is accepted, but its direction has not been established."
     }
   end
 

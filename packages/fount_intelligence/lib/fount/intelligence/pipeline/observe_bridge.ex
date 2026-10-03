@@ -9,15 +9,14 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
   """
 
   alias Fount.Observe
+  alias Fount.Writing.UTF8Span
 
   alias Fount.Observe.{
     Batch,
     Distribution,
-    EvidenceRef,
     MeasurementResult,
     Observation,
-    Request,
-    TargetRef
+    Request
   }
 
   @doc """
@@ -28,8 +27,13 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
     req_input = if is_map(state), do: state, else: %{"state" => state}
 
     # Build a source-bound request with verified target, evidence, and provenance
-    request = build_request(req_id, req_input, context, pack)
+    case build_request(req_id, req_input, context, pack) do
+      {:ok, request} -> evaluate_request(provider, pack, request, questions, context)
+      {:error, reason} -> {:error, pack, reason}
+    end
+  end
 
+  defp evaluate_request(provider, pack, request, questions, context) do
     case Observe.evaluate(provider, [request], questions, observe_opts(context)) do
       {:ok, %Batch{entries: [%Batch.Entry{status: status, observations: obs}]} = batch}
       when status in [:complete, :ok] ->
@@ -57,14 +61,10 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
   Evaluates a batch of items using Fount.Observe.Provider.
   """
   def evaluate_batch(provider, items, eval_states, questions, context \\ nil) do
-    requests = build_batch_requests(items, eval_states, context)
-
-    case Observe.evaluate(provider, requests, questions, observe_opts(context)) do
-      {:ok, %Batch{entries: entries} = batch} ->
-        {:ok, map_batch_entries(entries, items, batch)}
-
-      {:error, reason} ->
-        {:error, reason}
+    with {:ok, requests} <- build_batch_requests(items, eval_states, context),
+         {:ok, %Batch{entries: entries} = batch} <-
+           Observe.evaluate(provider, requests, questions, observe_opts(context)) do
+      {:ok, map_batch_entries(entries, items, batch)}
     end
   end
 
@@ -74,11 +74,20 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
   defp observe_opts(_), do: [retry: false]
 
   defp build_batch_requests(items, eval_states, context) do
-    Enum.zip_with(items, eval_states, fn item, state ->
+    Enum.zip(items, eval_states)
+    |> Enum.reduce_while({:ok, []}, fn {item, state}, {:ok, requests} ->
       req_id = if is_map(item), do: Map.get(item, :id) || Fount.ID.v4(), else: Fount.ID.v4()
       req_input = if is_map(state), do: state, else: %{"state" => state}
-      build_request(req_id, req_input, context, item)
+
+      case build_request(req_id, req_input, context, item) do
+        {:ok, request} -> {:cont, {:ok, [request | requests]}}
+        error -> {:halt, error}
+      end
     end)
+    |> case do
+      {:ok, requests} -> {:ok, Enum.reverse(requests)}
+      error -> error
+    end
   end
 
   defp map_batch_entries(entries, items, batch) do
@@ -188,64 +197,52 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
 
   def unpack_distribution(other), do: other
 
-  defp build_request(id, input, context, pack) do
-    {screenplay_id, revision_id} = extract_source_ids(context)
-
-    target = %TargetRef{
-      screenplay_id: screenplay_id,
-      revision_id: revision_id,
-      kind: "semantic_subject",
-      id: to_string(id)
-    }
-
-    evidence = if pack, do: build_pack_evidence(pack, screenplay_id, revision_id), else: []
-
-    provenance = %{
-      "source" => "fount_cast_pipeline",
-      "screenplay_id" => screenplay_id,
-      "revision_id" => revision_id
-    }
-
-    %Request{
-      id: to_string(id),
-      input: deep_stringify_keys(input),
-      target: target,
-      context: %Observe.Context{},
-      evidence: evidence,
-      projection_id: "explicit_state",
-      provenance: provenance
-    }
-  end
-
-  defp extract_source_ids(context) do
-    case get_screenplay_from_context(context) do
-      %{id: id} = sp -> {id, get_revision_id(sp)}
-      nil -> fallback_source_ids(context)
+  @doc "Builds a request bound to the selected screenplay revision with validated element evidence."
+  def build_request(id, input, context, pack) do
+    with {:ok, screenplay} <- source_screenplay(context),
+         {:ok, evidence} <- build_pack_evidence(pack, screenplay) do
+      Request.new(screenplay, to_string(id), deep_stringify_keys(input),
+        evidence: evidence,
+        provenance: %{
+          "source" => "fount_semantic_pipeline",
+          "screenplay_id" => screenplay.id,
+          "revision_id" => screenplay.revision.id
+        }
+      )
     end
   end
 
-  defp get_revision_id(%{revision: %{id: rev_id}}), do: rev_id
-  defp get_revision_id(_), do: "rev"
+  defp source_screenplay(%{opts: opts, artifacts: artifacts}) do
+    selected = Keyword.get(opts, :screenplay)
+    extracted = get_in(artifacts, [:extract_candidates, Access.key(:data, %{}), :screenplay])
 
-  defp fallback_source_ids(context) when is_map(context) do
-    sp_id = Map.get(context, :screenplay_id) || Map.get(context, "screenplay_id") || "screenplay"
-    rev_id = Map.get(context, :revision_id) || Map.get(context, "revision_id") || "rev"
-    {sp_id, rev_id}
+    case selected || extracted do
+      %Fount.Screenplay{} = screenplay ->
+        if extracted &&
+             (extracted.id != screenplay.id || extracted.revision.id != screenplay.revision.id),
+           do: {:error, :source_binding_mismatch},
+           else: {:ok, screenplay}
+
+      _ ->
+        {:error, :missing_source_binding}
+    end
   end
 
-  defp fallback_source_ids(_), do: {"screenplay", "rev"}
+  defp source_screenplay(_), do: {:error, :missing_source_binding}
 
-  defp get_screenplay_from_context(%{artifacts: %{extract_candidates: %{data: data}}})
-       when is_map(data) do
-    Map.get(data, :screenplay) || Map.get(data, "screenplay")
-  end
-
-  defp get_screenplay_from_context(_), do: nil
-
-  defp build_pack_evidence(pack, screenplay_id, revision_id) do
+  defp build_pack_evidence(pack, screenplay) do
     pack
     |> extract_pack_candidates()
-    |> Enum.flat_map(&build_single_evidence_ref(&1, screenplay_id, revision_id))
+    |> Enum.reduce_while({:ok, []}, fn candidate, {:ok, evidence} ->
+      case build_evidence_entry(candidate, screenplay) do
+        {:ok, entry} -> {:cont, {:ok, [entry | evidence]}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, entries} -> {:ok, Enum.reverse(entries)}
+      error -> error
+    end
   end
 
   defp extract_pack_candidates(%{evidence_candidates: c}) when is_list(c), do: c
@@ -253,34 +250,75 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
   defp extract_pack_candidates(%{state: %{candidates: c}}) when is_list(c), do: c
   defp extract_pack_candidates(_), do: []
 
-  defp build_single_evidence_ref(c, screenplay_id, revision_id) do
-    ev = c[:evidence] || c["evidence"]
-    id = to_string(c[:id] || c["id"] || "")
-    quote_text = extract_candidate_quote(c, ev)
-    elem_id = extract_candidate_elem_id(id, ev)
+  defp build_evidence_entry(candidate, screenplay) do
+    ev = candidate[:evidence] || candidate["evidence"] || candidate_evidence(candidate)
+    id = to_string(candidate[:id] || candidate["id"] || "")
+    quote_text = extract_candidate_quote(candidate, ev)
+    element_id = extract_candidate_elem_id(id, ev)
 
-    if quote_text != nil and quote_text != "" and elem_id != "" do
-      target = %TargetRef{
-        screenplay_id: screenplay_id,
-        revision_id: revision_id,
-        kind: "element",
-        id: elem_id
-      }
-
-      [
-        %EvidenceRef{
-          id: "ev-" <> id,
-          role: "candidate_cue",
-          screenplay_id: screenplay_id,
-          revision_id: revision_id,
-          target: target,
-          excerpt: quote_text,
-          excerpt_sha256: :crypto.hash(:sha256, quote_text) |> Base.encode16(case: :lower)
-        }
-      ]
+    with %{text: text} = element when is_binary(text) <- screenplay.index.by_id[element_id],
+         true <- is_binary(quote_text) and quote_text != "",
+         {:ok, {first, last}} <- evidence_local_span(element, ev, quote_text) do
+      {:ok,
+       %{
+         "evidence_id" => "ev-" <> id,
+         "role" => "candidate_cue",
+         "screenplay_id" => screenplay.id,
+         "revision_id" => screenplay.revision.id,
+         "target" => %{
+           "kind" => "element",
+           "id" => element_id,
+           "span" => %{"byte_start" => first, "byte_end" => last}
+         },
+         "excerpt" => quote_text
+       }}
     else
-      []
+      _ -> {:error, Observe.Error.at(:invalid_target, ["evidence", id])}
     end
+  end
+
+  defp candidate_evidence(candidate) do
+    span = candidate[:content_span] || candidate["content_span"] || %{}
+
+    %{
+      element_id: candidate[:element_id] || candidate["element_id"],
+      byte_start: Map.get(span, :byte_start) || Map.get(span, "byte_start"),
+      byte_end: Map.get(span, :byte_end) || Map.get(span, "byte_end")
+    }
+  end
+
+  defp evidence_local_span(element, evidence, quote_text) do
+    evidence = if is_map(evidence), do: evidence, else: %{}
+    first = evidence_value(evidence, :byte_start)
+    last = evidence_value(evidence, :byte_end)
+    base = element.content_span
+
+    if is_integer(first) and is_integer(last) and base do
+      span = {first - base.byte_start, last - base.byte_start}
+
+      case UTF8Span.verify(element.text, span, quote_text) do
+        :ok ->
+          {:ok, span}
+
+        _ when element.raw_text != element.text ->
+          normalized_evidence_span(element, first, last, quote_text)
+
+        error ->
+          error
+      end
+    else
+      UTF8Span.relocate(element.text, quote_text)
+    end
+  end
+
+  defp evidence_value(evidence, key),
+    do: Map.get(evidence, key) || Map.get(evidence, to_string(key))
+
+  defp normalized_evidence_span(element, first, last, quote_text) do
+    raw_span = {first - element.source_span.byte_start, last - element.source_span.byte_start}
+
+    with :ok <- UTF8Span.verify(element.raw_text, raw_span, quote_text),
+         do: UTF8Span.relocate(element.text, quote_text)
   end
 
   defp extract_candidate_quote(_c, %{quote: q}) when is_binary(q), do: q
@@ -296,6 +334,8 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
     do: to_string(eid)
 
   defp extract_candidate_elem_id(fallback_id, _), do: fallback_id
+
+  defp deep_stringify_keys(%_{} = value), do: value |> Map.from_struct() |> deep_stringify_keys()
 
   defp deep_stringify_keys(value) when is_map(value) do
     Map.new(value, fn {k, v} -> {to_string(k), deep_stringify_keys(v)} end)

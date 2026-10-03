@@ -75,9 +75,31 @@ defmodule Fount.Intelligence.Pipelines.Identity do
          unassessed_pairs_count: total - length(evaluated),
          total_pairs: total,
          evaluated_pairs_count: length(evaluated),
+         proposal_inventory: %{
+           "strategy" => "identity_proposals_v1",
+           "characters" =>
+             Enum.map(
+               characters,
+               &%{"entity_id" => &1.entity_id, "display_name" => &1.display_name}
+             ),
+           "selected_count" => length(evaluated)
+         },
          co_occurrences: co_occurrences
        }}
     end
+  end
+
+  @doc "Lazily reconstructs every deferred pair ID from a retained proposal inventory."
+  def deferred_pair_ids(%{
+        "strategy" => "identity_proposals_v1",
+        "characters" => chars,
+        "selected_count" => selected
+      }) do
+    chars
+    |> Enum.map(&%{entity_id: &1["entity_id"], display_name: &1["display_name"]})
+    |> proposal_stream(MapSet.new())
+    |> Stream.drop(selected)
+    |> Stream.map(& &1.id)
   end
 
   defp capped_proposals(pairs, limit) do
@@ -257,12 +279,24 @@ defmodule Fount.Intelligence.Pipelines.Identity do
       token_containment?(u1, u2) ->
         {if(co_occurring?, do: :family_relative, else: :identical), 0.90}
 
-      String.jaro_distance(u1, u2) > 0.85 ->
+      jaro_winkler(u1, u2) > 0.85 ->
         {:identical, 0.85}
 
       true ->
         nil
     end
+  end
+
+  defp jaro_winkler(left, right) do
+    jaro = String.jaro_distance(left, right)
+
+    prefix =
+      Enum.zip(String.graphemes(left), String.graphemes(right))
+      |> Enum.take(4)
+      |> Enum.take_while(fn {a, b} -> a == b end)
+      |> length()
+
+    if jaro > 0.7, do: jaro + prefix * 0.1 * (1 - jaro), else: jaro
   end
 
   defp build_temporal_candidate(_u1, _u2, c1, c2, base_name, version_name, co_occurring?) do
@@ -444,10 +478,28 @@ defmodule Fount.Intelligence.Pipelines.Identity do
 
     cannot_links =
       verified_pairs
-      |> Enum.filter(&(&1.resolved_relationship == :distinct_different))
+      |> Enum.filter(fn pair ->
+        pair.resolved_relationship in [:distinct_different, :family_relative, :temporal_version] or
+          contradictory_answers?(pair, decisions)
+      end)
       |> MapSet.new(&order_pair(&1.char_a.entity_id, &1.char_b.entity_id))
 
-    {clusters, conflicts} = build_constrained_clusters(characters, identical_pairs, cannot_links)
+    {clusters, graph_conflicts} =
+      build_constrained_clusters(characters, identical_pairs, cannot_links)
+
+    answer_conflicts =
+      verified_pairs
+      |> Enum.filter(&contradictory_answers?(&1, decisions))
+      |> Enum.map(fn pair ->
+        %{
+          reason: :contradictory_pair_answers,
+          pair_id: pair.id,
+          member_ids: Enum.sort([pair.char_a.entity_id, pair.char_b.entity_id]),
+          decisions: Map.fetch!(decisions, pair.id)
+        }
+      end)
+
+    conflicts = graph_conflicts ++ answer_conflicts
 
     # Map from old entity_id to canonical entity_id for remapping occurrences
     id_remap =
@@ -468,19 +520,18 @@ defmodule Fount.Intelligence.Pipelines.Identity do
       end)
       |> Map.new()
 
-    # Temporal version links with canonical IDs bound to entity IDs
+    # The relationship question establishes sameness across time, not direction.
+    # Keep the two portrayals distinct and leave direction explicitly unresolved.
     temporal_links =
       verified_pairs
       |> Enum.filter(&(&1.resolved_relationship == :temporal_version))
       |> Enum.map(fn p ->
-        base_name = Map.get(p, :base_name) || p.char_a.display_name
-        version_name = Map.get(p, :version_name) || p.char_b.display_name
-
         %{
-          version_name: version_name,
-          base_name: base_name,
-          version_entity_id: Map.fetch!(id_remap, temporal_entity_id(p, version_name)),
-          base_entity_id: Map.fetch!(id_remap, temporal_entity_id(p, base_name)),
+          char_a: p.char_a.display_name,
+          char_b: p.char_b.display_name,
+          entity_a: Map.fetch!(id_remap, p.char_a.entity_id),
+          entity_b: Map.fetch!(id_remap, p.char_b.entity_id),
+          direction: :unresolved,
           pair_id: p.id
         }
       end)
@@ -501,7 +552,13 @@ defmodule Fount.Intelligence.Pipelines.Identity do
     unassessed_pairs = Map.get(gen_data, :unassessed_pairs, [])
 
     unresolved_pairs =
-      Enum.filter(verified_pairs, &(&1.resolved_relationship == :ambiguous))
+      Enum.filter(verified_pairs, fn pair ->
+        pair.resolved_relationship in [:ambiguous, :temporal_version] or
+          Enum.any?(graph_conflicts, fn conflict ->
+            pair.char_a.entity_id in conflict.member_ids and
+              pair.char_b.entity_id in conflict.member_ids
+          end)
+      end)
       |> Enum.map(& &1.id)
 
     unassessed_count = Map.get(gen_data, :unassessed_pairs_count, length(unassessed_pairs))
@@ -517,7 +574,7 @@ defmodule Fount.Intelligence.Pipelines.Identity do
       temporal_version_links: temporal_links,
       family_relative_links: family_links,
       verified_pair_count: Enum.count(verified_pairs, &(&1.resolved_relationship != :ambiguous)),
-      assessed_pair_count: length(verified_pairs),
+      assessed_pair_count: Enum.count(pairs, &(map_size(Map.get(decisions, &1.id, %{})) > 0)),
       total_occurrences: length(occurrences),
       conflicts: conflicts,
       coverage: %{
@@ -530,15 +587,20 @@ defmodule Fount.Intelligence.Pipelines.Identity do
             id -> id
           end),
         unassessed_pairs_count: unassessed_count,
+        unassessed_pairs_sampled: unassessed_count > length(unassessed_pairs),
+        deferred_reason: if(unassessed_count > 0, do: "pair_proposal_limit"),
+        proposal_inventory: Map.get(gen_data, :proposal_inventory),
+        selected_pair_count: length(pairs),
+        assessed_pair_count: Enum.count(pairs, &(map_size(Map.get(decisions, &1.id, %{})) > 0)),
+        resolved_pair_count: length(pairs) - length(unresolved_pairs),
+        unresolved_pair_count: length(unresolved_pairs),
+        temporal_direction_unresolved: Enum.map(temporal_links, & &1.pair_id),
+        temporal_version_links: temporal_links,
         total_pairs: Map.get(gen_data, :total_pairs, length(pairs) + unassessed_count)
       }
     }
 
     {:ok, result}
-  end
-
-  defp temporal_entity_id(pair, name) do
-    Enum.find([pair.char_a, pair.char_b], &(&1.display_name == name)).entity_id
   end
 
   defp resolve_pair_relationship(pair, decisions) do
@@ -553,37 +615,24 @@ defmodule Fount.Intelligence.Pipelines.Identity do
     same_person_ans = settled_answer(same_person_dec)
     rel_ans = settled_answer(relationship_dec)
 
-    contradictory_answers? =
-      match?(%{noul: n} when n >= 0.85, same_person_ans) and
-        match?(
-          %{choice: choice}
-          when choice in [
-                 "distinct_different",
-                 :distinct_different,
-                 "distinct_people",
-                 :distinct_people
-               ],
-          rel_ans
-        )
+    resolve_by_answers(same_person_ans, rel_ans)
+  end
 
-    cond do
-      contradictory_answers? ->
-        :ambiguous
+  defp contradictory_answers?(pair, decisions) do
+    pair_decisions = Map.get(decisions, pair.id, %{})
+    same = settled_answer(pair_decisions["same_person"] || pair_decisions[:same_person])
+    rel = settled_answer(pair_decisions["relationship"] || pair_decisions[:relationship])
 
-      match?(
-        %{choice: choice}
-        when choice in [
-               "distinct_different",
-               :distinct_different,
-               "distinct_people",
-               :distinct_people
-             ],
-        rel_ans
-      ) and not match?(%{noul: n} when n >= 0.85, same_person_ans) ->
-        :distinct_different
+    case {same, rel} do
+      {%{noul: n}, %{choice: choice}} when is_number(n) ->
+        case normalize_choice_atom(choice) do
+          relation when relation in [:identical, :temporal_version] -> n <= 0.15
+          relation when relation in [:distinct_different, :family_relative] -> n >= 0.85
+          _ -> false
+        end
 
-      true ->
-        resolve_by_answers(pair, same_person_ans, rel_ans)
+      _ ->
+        false
     end
   end
 
@@ -592,23 +641,22 @@ defmodule Fount.Intelligence.Pipelines.Identity do
 
   defp settled_answer(_), do: nil
 
-  defp resolve_by_answers(pair, %{noul: noul}, %{choice: choice}) when is_number(noul) do
+  defp resolve_by_answers(%{noul: noul}, %{choice: choice}) when is_number(noul) do
     relationship = normalize_choice_atom(choice)
 
-    if relationship == :identical and noul < 0.85 do
-      :ambiguous
-    else
-      resolve_by_choice(relationship, pair.co_occurring, pair.relationship_hypothesis)
+    case relationship do
+      relation when relation in [:identical, :temporal_version] and noul >= 0.85 ->
+        relation
+
+      relation when relation in [:distinct_different, :family_relative] and noul <= 0.15 ->
+        relation
+
+      _ ->
+        :ambiguous
     end
   end
 
-  defp resolve_by_answers(_pair, _same_person_ans, _rel_ans), do: :ambiguous
-
-  defp resolve_by_choice(:identical, _co_occ, _hyp), do: :identical
-  defp resolve_by_choice(:temporal_version, _co_occ, _hyp), do: :temporal_version
-  defp resolve_by_choice(:family_relative, _co_occ, _hyp), do: :family_relative
-  defp resolve_by_choice(:distinct_different, _co_occ, _hyp), do: :distinct_different
-  defp resolve_by_choice(_other, _co_occ, _hyp), do: :ambiguous
+  defp resolve_by_answers(_same_person_ans, _rel_ans), do: :ambiguous
 
   defp normalize_choice_atom(choice) when is_atom(choice) do
     case choice do

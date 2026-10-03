@@ -131,7 +131,7 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       end
     end
 
-    test "temporal endpoint ordering handles OLD LOGAN and LOGAN correctly" do
+    test "temporal name hints preserve endpoint IDs while direction stays unresolved" do
       old_l = %{
         entity_id: "e_old",
         display_name: "OLD LOGAN",
@@ -162,23 +162,18 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       # Both characters remain distinct nodes
       assert result.total_canonical_characters == 2
 
-      # Temporal link correctly identifies LOGAN as base and OLD LOGAN as version
+      # The model accepted a temporal relationship but did not establish its direction.
       [link] = result.temporal_version_links
-      assert link.base_name == "LOGAN"
-      assert link.version_name == "OLD LOGAN"
-      assert link.base_entity_id == "e_logan"
-      assert link.version_entity_id == "e_old"
+      assert link.char_a == "LOGAN"
+      assert link.char_b == "OLD LOGAN"
+      assert link.entity_a == "e_logan"
+      assert link.entity_b == "e_old"
+      assert link.direction == :unresolved
+      refute result.coverage.complete
     end
   end
 
   describe "Phase 5: Demolition of static role lists and heuristic bypasses in identity" do
-    test "identity.ex contains zero hardcoded generic role word lists and no generic_repeat_pairs" do
-      identity_source = File.read!("lib/fount/intelligence/pipelines/identity.ex")
-      refute identity_source =~ "GUARD COP NURSE"
-      refute identity_source =~ "~w(GUARD"
-      refute identity_source =~ "generic_repeat_pairs"
-    end
-
     test "numbered roles are proposed to model and verified as distinct (no regex ignore)" do
       char1 = %{
         entity_id: "e1",

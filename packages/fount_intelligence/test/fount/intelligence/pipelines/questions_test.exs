@@ -334,8 +334,10 @@ defmodule Fount.Intelligence.Pipelines.QuestionsTest do
       assert {:ok, result} = IdentityPipeline.assemble_identities(%{}, inputs, %{})
       assert length(result.temporal_version_links) == 1
       link = hd(result.temporal_version_links)
-      assert link.base_entity_id == "e:evan"
-      assert link.version_entity_id == "e:young"
+      assert link.entity_a == "e:evan"
+      assert link.entity_b == "e:young"
+      assert link.direction == :unresolved
+      refute result.coverage.complete
     end
 
     test "deterministic fingerprint is non-empty binary" do

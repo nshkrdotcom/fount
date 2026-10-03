@@ -1,7 +1,7 @@
 defmodule Fount.Intelligence.Pipeline.ObserveBridgeTest do
   use ExUnit.Case, async: true
 
-  alias Fount.Intelligence.Pipeline.ObserveBridge
+  alias Fount.Intelligence.Pipeline.{Context, ObserveBridge}
   alias Fount.Observe.{Distribution, Observation, Question, Sandbox}
 
   describe "unpack_distribution/1" do
@@ -84,27 +84,36 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridgeTest do
   describe "evaluate_pack and evaluate_batch with Sandbox provider" do
     setup do
       provider = Sandbox.new!(%{"pack-1" => %{"visible" => 0.85}})
-      {:ok, provider: provider}
+
+      screenplay =
+        Fount.Screenplay.from_document(Fount.parse!("INT. ROOM - DAY\n\nMara enters.\n"))
+
+      {:ok, provider: provider, context: Context.new(opts: [screenplay: screenplay])}
     end
 
-    test "evaluates single pack with Fount.Observe.Provider", %{provider: provider} do
+    test "evaluates single pack with Fount.Observe.Provider", %{
+      provider: provider,
+      context: context
+    } do
       pack = %{id: "pack-1"}
       state = %{passage: "Mara enters."}
       questions = [visible: Question.noul("Is behavior visible?")]
 
-      assert {:ok, ^pack, resp} = ObserveBridge.evaluate_pack(provider, pack, state, questions)
+      assert {:ok, ^pack, resp} =
+               ObserveBridge.evaluate_pack(provider, pack, state, questions, context)
+
       assert is_map(resp.answers)
       assert Map.has_key?(resp.answers, "visible")
       assert resp.answers["visible"].noul == 0.85
     end
 
-    test "evaluates batch with Fount.Observe.Provider", %{provider: provider} do
+    test "evaluates batch with Fount.Observe.Provider", %{provider: provider, context: context} do
       items = [%{id: "pack-1"}]
       eval_states = [%{passage: "Mara enters."}]
       questions = [visible: Question.noul("Is behavior visible?")]
 
       assert {:ok, evaluated} =
-               ObserveBridge.evaluate_batch(provider, items, eval_states, questions)
+               ObserveBridge.evaluate_batch(provider, items, eval_states, questions, context)
 
       assert [{item, resp}] = evaluated
       assert item.id == "pack-1"

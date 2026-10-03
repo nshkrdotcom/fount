@@ -152,3 +152,6 @@ Reconciliation has a separate finite context budget: 240 KB of input plus 16 KB 
 
 
 Negative classifications may retain explicit printed-text/message occurrences referencing the owned cue. Their validated context evidence is attached to that decision, so an independent review can correct a false person claim using additional source proof. Compact materialization forbids model-supplied speaker duplicates; it does not suppress non-speaking document evidence. A bare classification flip without additional evidence still abstains.
+
+
+**Build Fountain** uses Core's archival export path. An unchanged Fountain import returns its exact original bytes, including indentation, CRLF, Unicode, outline sections and protected source material. PDF continues to render the selected screenplay through its existing spec rendering path; semantic overlays do not alter that screenplay. These are separate artifact formats with explicit revision/render/checksum metadata.

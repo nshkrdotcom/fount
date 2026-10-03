@@ -199,7 +199,10 @@ defmodule FountWeb.UX03ReadingReviewFinishIntegrationTest do
   end
 
   test "UX03 deterministic Fountain and FDX project artifacts are exact owner-bound sources" do
-    assert {:ok, %{project: project, access: access}} = launch("exports")
+    source =
+      "Title: MÁRIA\r\n\r\n# Private outline\r\n\r\nINT. ROOM - DAY\r\n\r\n[[A retained source note]]\r\n\r\n                    MÁRIA\r\n          Hello.\r\n\r\n/* Hidden source material */\r\n"
+
+    assert {:ok, %{project: project, access: access}} = launch("exports", source)
     assert {:ok, current} = Fount.Persistence.load(Fount.Repo, access["key"])
 
     assert {:ok, fountain} =
@@ -207,6 +210,9 @@ defmodule FountWeb.UX03ReadingReviewFinishIntegrationTest do
 
     assert fountain["state"] == "ready"
     assert fountain["revision_id"] == current.revision.id
+
+    assert fountain["output_checksum"] ==
+             :crypto.hash(:sha256, source) |> Base.encode16(case: :lower)
 
     assert {:ok, fdx} =
              ReadingArtifacts.build_source(Fount.Repo, "test-owner", project, current, "fdx")
@@ -430,12 +436,12 @@ defmodule FountWeb.UX03ReadingReviewFinishIntegrationTest do
              )
   end
 
-  defp launch(suffix) do
+  defp launch(suffix, source \\ FountWeb.Journeys.fixture_fountain()) do
     FountWeb.Launch.create("test-owner", %{
       "title" => "UX03 #{suffix}",
       "key" => "ux03-#{suffix}-#{System.unique_integer([:positive])}",
       "journey" => "opening",
-      "source" => FountWeb.Journeys.fixture_fountain(),
+      "source" => source,
       "filename" => "ux03.fountain"
     })
   end

@@ -67,7 +67,7 @@ defmodule FountWeb.ReadingArtifacts do
   end
 
   defp render_source(repo, owner, artifact, screenplay, "fountain", _opts) do
-    case Fount.Screenplay.export_fountain(screenplay, mode: :spec) do
+    case Fount.Screenplay.export_fountain(screenplay, mode: :archival) do
       {:ok, result} ->
         persist_bytes(repo, owner, artifact, result.data, %{
           "content_type" => "text/plain; charset=utf-8",

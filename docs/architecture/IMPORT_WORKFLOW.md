@@ -158,3 +158,8 @@ Negative classifications may retain explicit printed-text/message occurrences re
 
 
 Validation diagnostics also identify up to four invalid entities by local ID, invalid field names and one claimed evidence range, with a truncation count. Quotes and labels are excluded. This distinguishes a cue ownership failure from an entity evidence/alias/shape failure in a queryable record. The same bounded details are supplied to the single permitted repair; immutable older validation records are not rewritten to backfill new diagnostics.
+
+
+Printed occurrences can refer to an existing character: a script within a screenplay may print a real character's cue without that character speaking in the enclosing scene. The `printed_text` role is distinct from `speaker` and `physical_presence`, and contributes neither a speaking nor a presence count. A printed document heading can instead be a `document_text`, `organization` or `prop` entity. Semantic classification decides the distinction; uppercase syntax alone does not.
+
+Occurrence diagnostics use the same predicates as trusted validation. They identify up to four invalid rows by bounded occurrence/entity IDs, invalid field names and claimed evidence ranges, including incompatible entity roles, duplicate occurrence IDs and conflicting literal ownership. Source quotes and labels are excluded. The single repair receives these bounded facts; failed historical validations remain immutable.

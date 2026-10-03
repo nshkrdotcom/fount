@@ -428,7 +428,7 @@ defmodule Fount.Intelligence.ImportAssessment do
     invalid = Enum.reject(entities, &valid_entity?(&1, spans))
     occurrences = if is_list(object["occurrences"]), do: object["occurrences"], else: []
     kinds = Map.new(Enum.filter(entities, &is_map/1), &{&1["local_id"], &1["kind"]})
-    literals = MapSet.new(Enum.map(binding["literal_elements"] || [], & &1["element_id"]))
+    literals = literal_ids(binding, chunk)
     occurrence_errors = occurrence_diagnostics(occurrences, kinds, spans, literals)
 
     ImportCueDecisions.diagnostics(object, chunk, binding)

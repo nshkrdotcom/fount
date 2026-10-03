@@ -15,6 +15,7 @@ defmodule FountWeb.ViewerLive do
 
         {:ok,
          socket
+         |> assign(:live_connected, connected?(socket))
          |> assign(:context, context)
          |> assign(:project, context.project)
          |> assign(:selected_source, context.selected)
@@ -291,7 +292,8 @@ defmodule FountWeb.ViewerLive do
           <span>Source</span>
           <.link
             :for={source <- @sources}
-            patch={source_path(@project, source.token)}
+            href={source_path(@project, source.token)}
+            patch={if @live_connected, do: source_path(@project, source.token)}
             aria-current={if source.token == @selected_source.token, do: "page"}
           >{source.label}</.link>
         </div>

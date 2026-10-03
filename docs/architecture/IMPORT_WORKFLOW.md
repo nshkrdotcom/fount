@@ -175,3 +175,8 @@ Suggested character entities supported only by printed-text occurrences do not p
 Starting an assessment worker first persists the host Run's `launched_at` marker. Host startup discovers these launched Runs and restores their supervised workers; importing without assessment still creates no Run. A worker dying before dispatch can be fenced and resumed. A saved response can be validated after restart without another call.
 
 A dispatched call without a durable response has an unknown acknowledgement. Recovery records that request/attempt as unknown and the Run as partial, and closes the host assessment as failed with `ambiguous_provider_outcome`. These writes share one short database transaction through the host's semantic-store callback. If the host status write fails, the transaction rolls back and recovery remains retryable; it does not dispatch the provider again. Completed chunk coverage and historical requests remain available. Cast offers an explicit retry, which creates a separate assessment attempt; it never claims that the uncertain provider performed no work or released its reserved usage.
+
+
+### Reading source selection
+
+The initial server-rendered source picker uses ordinary links, so it works without JavaScript and while the main LiveView join is pending. Once the Reading view has joined, the picker uses its existing LiveView patch route to preserve connected comparison controls. The Current URL's omitted source parameter resolves to current. Browser checks hold the main join at the websocket boundary to verify native fallback, and check joined selection, Current return, Back/Forward and immediate mirrored scroll without fixed delays.

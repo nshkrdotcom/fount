@@ -81,7 +81,19 @@ test('UX01 blank starts with empty source; saving working pages never advances c
   await reloadWorkspace(page);
   await expect(editor).toHaveValue(source);
 
+  // Keep the new main view's join pending while the transport is connected.
+  // Initial source links must still navigate natively in this exact interval.
+  await page.routeWebSocket(/live\/websocket/, socket => {
+    const server=socket.connectToServer();
+    socket.onMessage(message => {
+      const envelope=JSON.parse(message);
+      if (envelope[3] !== 'phx_join' || !envelope[2]?.startsWith('lv:')) server.send(message);
+    });
+    server.onMessage(message => socket.send(message));
+  });
   await page.getByRole('link', {name: 'Reading'}).click();
+  await page.waitForFunction(() => window.liveSocket?.isConnected());
+  await expect(page.locator('[data-phx-main]')).not.toHaveClass(/\bphx-connected\b/);
   await expect(page.getByRole('region', {name: 'Responsive screenplay pages'}).locator('.screenplay')).not.toContainText('A WRITER starts with an actual page.');
   await page.getByRole('link', {name: 'Working draft'}).click();
   await expect(page.getByRole('region', {name: 'Responsive screenplay pages'}).locator('.screenplay')).toContainText('A WRITER starts with an actual page.');

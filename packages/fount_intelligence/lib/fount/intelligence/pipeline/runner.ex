@@ -23,6 +23,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
     ObserveBridge,
     Stage
   }
+
   alias Fount.Observe
 
   @doc """
@@ -40,7 +41,12 @@ defmodule Fount.Intelligence.Pipeline.Runner do
         context.budget
       end
 
-    context = %{context | definition: definition, budget: budget, opts: opts}
+    context = %{
+      context
+      | definition: definition,
+        budget: budget,
+        opts: Keyword.merge(context.opts, opts)
+    }
 
     case topological_sort(definition.stages) do
       {:ok, sorted_stages} ->
@@ -539,7 +545,9 @@ defmodule Fount.Intelligence.Pipeline.Runner do
 
     {successful, failed} = Enum.split_with(raw_results, &match?({:ok, _item, _output}, &1))
     resolved = Enum.map(successful, fn {:ok, item, output} -> %{item: item, output: output} end)
-    unresolvable = Enum.map(failed, fn {:error, item, reason} -> %{item: item, reason: reason} end)
+
+    unresolvable =
+      Enum.map(failed, fn {:error, item, reason} -> %{item: item, reason: reason} end)
 
     cost_per_item = est_cost / max(1, length(escalated))
 
@@ -593,6 +601,7 @@ defmodule Fount.Intelligence.Pipeline.Runner do
   catch
     :exit, reason -> {:error, item, {:worker_exit, reason}}
   end
+
   # Generic Dependency Extraction
   # ============================================================================
 
@@ -658,7 +667,8 @@ defmodule Fount.Intelligence.Pipeline.Runner do
         Map.merge(v1, v2)
       end)
 
-    filtered_cand_answers = filter_pack_candidate_answers(merged_cand_answers, valid_candidate_ids)
+    filtered_cand_answers =
+      filter_pack_candidate_answers(merged_cand_answers, valid_candidate_ids)
 
     new_cand_decisions =
       Map.new(filtered_cand_answers, fn {cand_id, q_map} ->

@@ -48,11 +48,30 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridgeTest do
 
   describe "unpack_observations/1" do
     test "maps observation list to question-keyed map" do
-      dist_role = %Distribution{kind: :choice, selected: "speech", confidence: 0.99, values: [{"speech", 0.99}]}
+      dist_role = %Distribution{
+        kind: :choice,
+        selected: "speech",
+        confidence: 0.99,
+        values: [{"speech", 0.99}]
+      }
+
       dist_phys = %Distribution{kind: :noul, values: [{"true", 0.95}]}
 
-      obs1 = %Observation{id: "role", kind: :choice, result: dist_role, target: %{}, sensor_id: "test"}
-      obs2 = %Observation{id: "physical", kind: :noul, result: dist_phys, target: %{}, sensor_id: "test"}
+      obs1 = %Observation{
+        id: "role",
+        kind: :choice,
+        result: dist_role,
+        target: %{},
+        sensor_id: "test"
+      }
+
+      obs2 = %Observation{
+        id: "physical",
+        kind: :noul,
+        result: dist_phys,
+        target: %{},
+        sensor_id: "test"
+      }
 
       answers = ObserveBridge.unpack_observations([obs1, obs2])
       assert Map.has_key?(answers, "role")
@@ -84,7 +103,9 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridgeTest do
       eval_states = [%{passage: "Mara enters."}]
       questions = [visible: Question.noul("Is behavior visible?")]
 
-      assert {:ok, evaluated} = ObserveBridge.evaluate_batch(provider, items, eval_states, questions)
+      assert {:ok, evaluated} =
+               ObserveBridge.evaluate_batch(provider, items, eval_states, questions)
+
       assert [{item, resp}] = evaluated
       assert item.id == "pack-1"
       assert resp.answers["visible"].noul == 0.85

@@ -9,7 +9,7 @@ defmodule Fount.Intelligence.Pipelines.Locations do
 
   @behaviour Fount.Intelligence.Pipeline.StageHandler
 
-  alias Fount.Intelligence.Pipeline.{Definition, Stage}
+  alias Fount.Intelligence.Pipeline.{Context, Definition, Stage}
 
   @doc "Builds the Locations pipeline definition."
   @spec definition(keyword()) :: Definition.t()
@@ -50,15 +50,7 @@ defmodule Fount.Intelligence.Pipelines.Locations do
 
   @doc "Deconstructs all scene headings in the screenplay using Fount's core slugline parser."
   def extract_headings(context, _inputs, _config) do
-    source_text =
-      case context.source do
-        binary when is_binary(binary) -> binary
-        %{raw: raw} when is_binary(raw) -> raw
-        other -> raise ArgumentError, "Invalid screenplay source: #{inspect(other)}"
-      end
-
-    doc = Fount.parse!(source_text)
-    screenplay = Fount.Screenplay.from_document(doc, cast_resolution: :manual)
+    screenplay = Context.screenplay(context)
 
     scenes_by_heading_id =
       screenplay.ir.scenes
@@ -68,7 +60,7 @@ defmodule Fount.Intelligence.Pipelines.Locations do
       end)
 
     heading_elements =
-      doc.ir.elements
+      screenplay.ir.elements
       |> Enum.filter(&(&1.type == :scene_heading))
 
     deconstructed =

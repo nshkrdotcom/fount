@@ -9,7 +9,16 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
   """
 
   alias Fount.Observe
-  alias Fount.Observe.{Batch, Distribution, EvidenceRef, MeasurementResult, Observation, Request, TargetRef}
+
+  alias Fount.Observe.{
+    Batch,
+    Distribution,
+    EvidenceRef,
+    MeasurementResult,
+    Observation,
+    Request,
+    TargetRef
+  }
 
   @doc """
   Evaluates a single pack using Fount.Observe.Provider.
@@ -92,7 +101,11 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
      }}
   end
 
-  defp resolve_entry(%Batch.Entry{request_id: req_id, status: :error, error: error}, item_by_id, batch) do
+  defp resolve_entry(
+         %Batch.Entry{request_id: req_id, status: :error, error: error},
+         item_by_id,
+         batch
+       ) do
     item = Map.get(item_by_id, req_id, req_id)
     {item, %{error: error, resource_usage: batch.resource_usage}}
   end
@@ -150,7 +163,7 @@ defmodule Fount.Intelligence.Pipeline.ObserveBridge do
       if is_list(dist.values) do
         Enum.find_value(dist.values, 0.5, fn
           {"true", v} when is_number(v) -> v
-          {:true, v} when is_number(v) -> v
+          {true, v} when is_number(v) -> v
           _ -> nil
         end)
       else

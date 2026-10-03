@@ -552,6 +552,87 @@ defmodule Fount.Intelligence.ImportAssessment do
     end
   end
 
+  @doc "Validates a pipeline assessment against the selected source and its trusted literal IDs."
+  def validate_pipeline_result(result, source, screenplay) do
+    with {:ok, binding} <- source_descriptor(screenplay),
+         true <-
+           binding["visible_source"] == source or {:error, :semantic_source_binding_mismatch},
+         {:ok, plan} <- plan_source(source, metadata_ranges: binding["metadata_ranges"]),
+         true <-
+           byte_size(Jason.encode!(result)) <= @default_limits["max_assembled_bytes"] or
+             {:error, :assembled_result_too_large} do
+      protected =
+        Enum.flat_map(plan["chunks"], & &1["spans"])
+        |> Enum.reject(& &1["context_only"])
+
+      spans =
+        Enum.map(result["span_bindings"], fn {id, span} ->
+          start = span["byte_start"]
+          finish = span["byte_end"]
+
+          %{
+            "span_id" => id,
+            "byte_start" => start,
+            "byte_end" => finish,
+            "text" => binary_part(source, start, finish - start),
+            "context_only" => false,
+            "excluded_ranges" => pipeline_ranges(protected, "excluded_ranges", start),
+            "note_ranges" => pipeline_ranges(protected, "note_ranges", start),
+            "metadata_ranges" => pipeline_ranges(protected, "metadata_ranges", start)
+          }
+        end)
+
+      chunk = %{
+        "spans" => spans,
+        "source_byte_start" => 0,
+        "source_byte_end" => byte_size(source),
+        "payload_span_ids" => Enum.map(spans, & &1["span_id"])
+      }
+
+      index = span_index(chunk)
+      literals = literal_ids(binding, chunk)
+
+      occurrences =
+        Enum.map(
+          result["occurrences"],
+          &Map.take(
+            &1,
+            ~w(local_id entity_id role literal_element_id certainty evidence)
+          )
+        )
+
+      headings =
+        Enum.map(
+          result["headings"],
+          &Map.take(
+            &1,
+            ~w(heading_span_id place_entity_id parent_place_label subplace_label geography_label time_of_day date_or_era relative_time modifiers certainty evidence)
+          )
+        )
+
+      with :ok <- validate_entities(result["entities"], index),
+           :ok <- validate_occurrences(occurrences, result["entities"], index, literals),
+           :ok <- validate_headings(headings, result["entities"], index),
+           :ok <- validate_issues(result["unresolved"], index, result["entities"]),
+           true <-
+             ImportCueDecisions.references_correlated?(occurrences, binding, chunk) or
+               {:error, :literal_evidence_mismatch} do
+        ImportCueDecisions.validate(result, chunk, binding, &valid_evidence_list?(&1, index, 32))
+      end
+    end
+  end
+
+  defp pipeline_ranges(spans, key, offset) do
+    Enum.flat_map(spans, fn span ->
+      Enum.map(span[key] || [], fn range ->
+        %{
+          "byte_start" => span["byte_start"] + range["byte_start"] - offset,
+          "byte_end" => span["byte_start"] + range["byte_end"] - offset
+        }
+      end)
+    end)
+  end
+
   @doc "A bounded reconciliation prompt with source-linked evidence, roles and payload context."
   def reconciliation_prompt(chunk_results, opts \\ []) when is_list(chunk_results) do
     max_bytes = min(Keyword.get(opts, :max_bytes, 240_000), 240_000)

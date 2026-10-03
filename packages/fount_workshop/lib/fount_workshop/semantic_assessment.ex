@@ -14,7 +14,10 @@ defmodule FountWorkshop.SemanticAssessment do
   defdelegate schema_version(), to: ImportAssessment
   defdelegate prompt_version(), to: ImportAssessment
   defdelegate run(source, opts), to: Fount.Intelligence.Pipelines.ScreenplayImport
-  defdelegate run_pipeline(source, opts), to: Fount.Intelligence.Pipelines.ScreenplayImport, as: :run
+
+  defdelegate run_pipeline(source, opts),
+    to: Fount.Intelligence.Pipelines.ScreenplayImport,
+    as: :run
 
   def model, do: @model
   def reasoning_effort, do: @effort

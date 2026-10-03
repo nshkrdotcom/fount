@@ -47,6 +47,12 @@ defmodule Fount.Intelligence.Pipeline.Context do
     }
   end
 
+  @doc "Returns the caller's selected screenplay, or parses source for standalone execution."
+  def screenplay(%__MODULE__{} = context) do
+    Keyword.get(context.opts, :screenplay) ||
+      Fount.Screenplay.from_document(Fount.parse!(context.source), cast_resolution: :manual)
+  end
+
   @doc "Stores a stage artifact in context."
   @spec put_artifact(t(), Artifact.t()) :: t()
   def put_artifact(%__MODULE__{} = ctx, %Artifact{} = artifact) do

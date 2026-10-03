@@ -9,7 +9,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
 
   @behaviour Fount.Intelligence.Pipeline.StageHandler
 
-  alias Fount.Intelligence.Pipeline.{Definition, Stage}
+  alias Fount.Intelligence.Pipeline.{Context, Definition, Stage}
 
   @insert_regex ~r/^(TITLE\s+CARD|TITLE|INSERT(?:\s*-\s*|\s*:\s*)?|ON\s+SCREEN|CHYRON|SUPER|ON\s+THE\s+TRANSCRIPT|ON\s+[A-Z0-9\s']+\s+PAGE)[:\s]+(.*)$/i
 
@@ -65,16 +65,14 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
 
   @doc "Extracts printed text cues, inserts, and entity candidates from screenplay elements."
   def extract_non_characters(context, _inputs, _config) do
-    source_text = extract_source_text(context.source)
-    doc = Fount.parse!(source_text)
-    screenplay = Fount.Screenplay.from_document(doc, cast_resolution: :manual)
+    screenplay = Context.screenplay(context)
 
     scenes_by_heading_id =
       screenplay.ir.scenes
       |> Enum.with_index(1)
       |> Map.new(fn {scene, idx} -> {scene.heading_id, {scene, idx}} end)
 
-    elements = doc.ir.elements
+    elements = screenplay.ir.elements
     total_elements = length(elements)
 
     {candidates, _} =
@@ -86,12 +84,6 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
 
     {:ok, %{candidates: Enum.reverse(candidates), total_candidates: length(candidates)}}
   end
-
-  defp extract_source_text(binary) when is_binary(binary), do: binary
-  defp extract_source_text(%{raw: raw}) when is_binary(raw), do: raw
-
-  defp extract_source_text(other),
-    do: raise(ArgumentError, "Invalid screenplay source: #{inspect(other)}")
 
   defp process_element(
          {%{type: :scene_heading} = elem, _idx},

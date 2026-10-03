@@ -9,9 +9,8 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
   @behaviour Fount.Intelligence.Pipeline.StageHandler
 
-  alias Fount.Intelligence.Pipeline.{Definition, Stage}
+  alias Fount.Intelligence.Pipeline.{Context, Definition, Stage}
   alias Fount.Intelligence.Pipelines.Questions
-  alias Fount.Screenplay
   alias Fount.Semantics.SourceInventory
 
   @doc "Builds the Cast pipeline definition."
@@ -70,9 +69,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
   @doc "Extracts all character cues and structural metadata deterministically from source."
   def extract_candidates(context, _inputs, _config) do
-    source_text = extract_source_text(context.source)
-    doc = Fount.parse!(source_text)
-    screenplay = Screenplay.from_document(doc, cast_resolution: :manual)
+    screenplay = Context.screenplay(context)
     inventory = SourceInventory.build(screenplay)
     elements_by_id = screenplay.index.by_id
 
@@ -81,12 +78,6 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
     {:ok, %{candidates: candidates, screenplay: screenplay, total_cues: length(candidates)}}
   end
-
-  defp extract_source_text(binary) when is_binary(binary), do: binary
-  defp extract_source_text(%{raw: raw}) when is_binary(raw), do: raw
-
-  defp extract_source_text(other),
-    do: raise(ArgumentError, "Invalid screenplay source: #{inspect(other)}")
 
   defp build_candidate(cue, screenplay, elements_by_id) do
     %{
@@ -103,8 +94,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
       scene_heading: extract_scene_heading(screenplay, cue, elements_by_id),
       dialogue: extract_dialogue(screenplay, cue, elements_by_id),
       adjacent_action: extract_adjacent_action(cue, elements_by_id),
-      flagged_non_character?:
-        String.contains?(cue.literal, ":") or byte_size(cue.literal) > 35
+      flagged_non_character?: String.contains?(cue.literal, ":") or byte_size(cue.literal) > 35
     }
   end
 
@@ -491,7 +481,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
        do: true
 
   defp affirmative_physical?(%{outcome: outcome}) when outcome in [:act, :confident_yes],
-       do: true
+    do: true
 
   defp affirmative_physical?(_), do: false
 

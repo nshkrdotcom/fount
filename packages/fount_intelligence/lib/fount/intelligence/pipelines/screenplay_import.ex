@@ -12,6 +12,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
 
   @behaviour Fount.Intelligence.Pipeline.StageHandler
 
+  alias Fount.Intelligence.ImportAssessment
   alias Fount.Intelligence.Pipeline.{Artifact, Budget, Context, Definition, Runner, Stage}
   alias Fount.Intelligence.Pipelines.{Cast, Identity, Locations, PrintedText, Questions}
 
@@ -330,19 +331,32 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     metadata = resolve_metadata(opts, source)
     pipeline_defn = definition(opts_list)
 
-    context =
+    screenplay =
+      Keyword.get(opts_list, :screenplay) ||
+        Fount.Screenplay.from_document(Fount.parse!(source), cast_resolution: :manual)
+
+    context = %{
       Context.new(
-        pipeline_id: pipeline_defn.id,
+        run_id: Keyword.get(opts_list, :run_id),
         source: source,
-        budget: budget,
         services: services,
-        metadata: metadata
+        opts: Keyword.merge(opts_list, screenplay: screenplay, metadata: metadata)
       )
+      | budget: budget
+    }
 
     case Runner.run(pipeline_defn, context) do
       {:ok, result_ctx} ->
         canonical = build_canonical_assessment(result_ctx, source, metadata)
-        {:ok, canonical}
+
+        with :ok <-
+               ImportAssessment.validate_pipeline_result(
+                 canonical,
+                 source,
+                 Context.screenplay(result_ctx)
+               ) do
+          {:ok, canonical}
+        end
 
       {:error, {:stage_failed, _stage_id, reason}, _ctx} ->
         {:error, reason}
@@ -367,7 +381,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
 
     case budget_opt do
       %Budget{} = b -> {:ok, b}
-      nil -> {:ok, Budget.new(max_cost_dollars: 0.15)}
+      nil -> {:ok, Budget.new(0.15)}
       other -> {:error, {:invalid_budget, other}}
     end
   end
@@ -388,8 +402,8 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
 
     base
     |> ensure_string_keys()
-    |> Map.put_new("source_bytes", byte_size(source))
-    |> Map.put_new("source_sha256", sha256)
+    |> Map.put("source_bytes", byte_size(source))
+    |> Map.put("source_sha256", sha256)
   end
 
   defp build_canonical_assessment(ctx, source, metadata) do
@@ -397,12 +411,12 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     master = extract_master_artifact(artifacts)
 
     span_bindings = build_span_bindings(source, master)
-    entities = build_canonical_entities(Map.get(master, :entities, []), span_bindings)
-    occurrences = build_canonical_occurrences(Map.get(master, :occurrences, []), span_bindings)
-    headings = build_canonical_headings(Map.get(master, :scene_headings, []), span_bindings)
+    occurrences = build_canonical_occurrences(Map.get(master, :occurrences, []), source)
+    headings = build_canonical_headings(Map.get(master, :scene_headings, []), source)
+    entities = build_canonical_entities(Map.get(master, :entities, []), occurrences)
     coverage = build_canonical_coverage(Map.get(master, :coverage, %{}), span_bindings)
     unresolved = build_canonical_unresolved(Map.get(master, :coverage, %{}))
-    cue_decisions = build_canonical_cue_decisions(artifacts)
+    cue_decisions = build_canonical_cue_decisions(artifacts, occurrences, source)
     usage_trace = build_canonical_usage_trace(ctx)
     summary = build_canonical_summary(Map.get(master, :summary, %{}))
 
@@ -420,7 +434,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
       "cue_decisions" => cue_decisions,
       "usage_trace" => usage_trace,
       "summary" => summary,
-      "raw" => master
+      "source_sha256" => metadata["source_sha256"]
     }
   end
 
@@ -443,7 +457,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
       |> Enum.reduce(%{}, fn h, acc ->
         elem_id = to_string(h[:element_id] || h["element_id"] || "")
 
-        case extract_span_range(h[:evidence] || h["evidence"]) do
+        case extract_span_range(h[:content_span] || h["content_span"]) do
           {s, e} -> Map.put(acc, elem_id, %{"byte_start" => s, "byte_end" => e})
           nil -> acc
         end
@@ -466,94 +480,90 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     end)
   end
 
-  defp build_canonical_entities(raw_entities, span_bindings) do
-    Enum.map(raw_entities, &format_single_entity(&1, span_bindings))
+  defp build_canonical_entities(raw_entities, occurrences) do
+    Enum.map(raw_entities, fn e ->
+      id = field(e, [:entity_id, "entity_id"])
+
+      evidence =
+        occurrences
+        |> Enum.filter(&(&1["entity_id"] == id))
+        |> Enum.flat_map(& &1["evidence"])
+        |> Enum.uniq()
+        |> Enum.take(128)
+
+      kind = to_string(field(e, [:kind, "kind"], "character"))
+
+      %{
+        "local_id" => id,
+        "kind" => if(kind == "document", do: "document_text", else: kind),
+        "label" => field(e, [:display_name, "display_name", :name, "name"]),
+        "aliases" => [],
+        "certainty" => "supported",
+        "confidence" => nil,
+        "evidence" => evidence
+      }
+    end)
   end
 
-  defp format_single_entity(e, _span_bindings) do
-    local_id = field(e, [:entity_id, "entity_id"])
-    kind = to_string(field(e, [:kind, "kind"], "character"))
-    label = field(e, [:display_name, "display_name", :name, "name"])
-    evidence = canonical_evidence_map(field(e, [:evidence, "evidence"], nil), label)
+  defp build_canonical_occurrences(rows, source) do
+    Enum.map(rows, fn row ->
+      heading? = row[:kind] == :heading
 
-    %{
-      "local_id" => local_id,
-      "kind" => kind,
-      "label" => label,
-      "aliases" => field(e, [:aliases, "aliases"], []),
-      "occurrence_count" => field(e, [:occurrence_count, "occurrence_count"], 0),
-      "occurrence_ids" => field(e, [:occurrence_ids, "occurrence_ids"], []),
-      "evidence" => evidence
-    }
+      %{
+        "local_id" => "occ:" <> Fount.ID.hash(row[:occurrence_id]),
+        "entity_id" => row[:entity_id],
+        "role" =>
+          if(heading?, do: "location_heading", else: to_string(row[:role] || "printed_text")),
+        "literal_element_id" =>
+          to_string(row[:element_id] || get_in(row, [:evidence, :element_id])),
+        "certainty" => "supported",
+        "evidence" => [canonical_evidence_item(row[:evidence], source)],
+        "physical_presence" => row[:presence],
+        "delivery" => if(row[:delivery], do: to_string(row[:delivery]))
+      }
+    end)
   end
 
-  defp build_canonical_occurrences(raw_occurrences, _span_bindings) do
-    Enum.map(raw_occurrences, &format_single_occurrence/1)
+  defp build_canonical_headings(rows, source) do
+    Enum.map(rows, fn h ->
+      %{
+        "heading_span_id" => to_string(h.element_id),
+        "place_entity_id" => h.place_entity_id,
+        "element_id" => to_string(h.element_id),
+        "text" => h.full_text,
+        "parent_place_label" => h.primary_place,
+        "subplace_label" => h.sub_location,
+        "geography_label" => nil,
+        "time_of_day" => h.time_of_day,
+        "date_or_era" => h.date_or_era,
+        "relative_time" => h.temporal_modifier,
+        "modifiers" => [],
+        "certainty" => "supported",
+        "evidence" => [canonical_evidence_item(h.content_span, source)]
+      }
+    end)
   end
 
-  defp format_single_occurrence(occ) do
-    label = field(occ, [:character_name, "character_name"])
-    occ_id = field(occ, [:occurrence_id, "occurrence_id"])
-    ent_id = field(occ, [:entity_id, "entity_id"])
-    role = to_string(field(occ, [:role, "role"], "speaker"))
-    elem_id = to_string(field(occ, [:element_id, "element_id"]))
-    ev_item = canonical_evidence_item(field(occ, [:evidence, "evidence"], nil), label)
+  defp canonical_evidence_item(evidence, source) do
+    range =
+      case evidence do
+        %{content_span: span} -> extract_span_range(span)
+        %{source_span: span} -> extract_span_range(span)
+        other -> extract_span_range(other)
+      end
 
-    %{
-      "local_id" => occ_id,
-      "entity_id" => ent_id,
-      "role" => role,
-      "literal_element_id" => elem_id,
-      "certainty" => "supported",
-      "evidence" => [ev_item],
-      "scene_id" => field(occ, [:scene_id, "scene_id"], nil),
-      "scene_ordinal" => field(occ, [:scene_ordinal, "scene_ordinal"], nil)
-    }
-  end
-
-  defp build_canonical_headings(raw_headings, _span_bindings) do
-    Enum.map(raw_headings, &format_single_heading/1)
-  end
-
-  defp format_single_heading(h) do
-    place_id = field(h, [:place_entity_id, "place_entity_id"])
-    elem_id = to_string(field(h, [:element_id, "element_id"]))
-    text = field(h, [:full_text, "full_text", :text, "text"])
-    ev_item = canonical_evidence_item(field(h, [:evidence, "evidence"], nil), text)
-
-    %{
-      "heading_span_id" => elem_id,
-      "place_entity_id" => place_id,
-      "element_id" => elem_id,
-      "text" => text,
-      "full_text" => text,
-      "scene_ordinal" => field(h, [:scene_ordinal, "scene_ordinal"], nil),
-      "setting" => field(h, [:setting, "setting"], nil),
-      "time_of_day" => field(h, [:time_of_day, "time_of_day"], nil),
-      "evidence" => [ev_item]
-    }
-  end
-
-  defp canonical_evidence_item(evidence, default_quote) do
-    case evidence do
-      %{source_span: %{byte_start: s, byte_end: e}} ->
-        %{"span_id" => "source", "byte_start" => s, "byte_end" => e, "quote" => default_quote}
-
-      %{byte_start: s, byte_end: e} ->
-        %{"span_id" => "source", "byte_start" => s, "byte_end" => e, "quote" => default_quote}
-
-      %{"byte_start" => s, "byte_end" => e} ->
-        span_id = Map.get(evidence, "span_id", "source")
-        quote_text = Map.get(evidence, "quote", default_quote)
-        %{"span_id" => span_id, "byte_start" => s, "byte_end" => e, "quote" => quote_text}
+    case range do
+      {start, finish} when start >= 0 and finish > start and finish <= byte_size(source) ->
+        %{
+          "span_id" => "source",
+          "byte_start" => start,
+          "byte_end" => finish,
+          "quote" => binary_part(source, start, finish - start)
+        }
 
       _ ->
-        %{"span_id" => "source", "byte_start" => 0, "byte_end" => 0, "quote" => default_quote}
+        %{}
     end
-  end
-
-  defp canonical_evidence_map(evidence, default_quote) do
-    canonical_evidence_item(evidence, default_quote)
   end
 
   defp build_canonical_summary(summary) do
@@ -597,49 +607,47 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
   defp format_unresolved_pair(pair_id) do
     %{
       "span_ids" => ["source"],
-      "entity_ids" => [to_string(pair_id)],
+      "entity_ids" => [],
       "reason_code" => "ambiguous_identity",
       "explanation" => "Identity pair #{pair_id} verification unresolved"
     }
   end
 
-  defp build_canonical_cue_decisions(artifacts) do
-    classify_art = Map.get(artifacts, :classify_candidates)
+  defp build_canonical_cue_decisions(artifacts, occurrences, source) do
+    candidates = artifacts[:extract_candidates].data.candidates
+    printed = artifacts[:assemble_cast].data.printed_documents
+    directions = artifacts[:assemble_cast].data.direction_cues
 
-    classify_data =
-      case classify_art do
-        %Artifact{data: d} when is_map(d) -> d
-        %{data: d} when is_map(d) -> d
-        map when is_map(map) -> map
-        _ -> %{}
-      end
+    Enum.map(candidates, fn c ->
+      occurrence = Enum.find(occurrences, &(&1["literal_element_id"] == to_string(c.id)))
 
-    decisions = Map.get(classify_data, :decisions, %{})
+      disposition = canonical_disposition(c, occurrence, printed, directions)
 
-    Map.new(decisions, fn {cand_id, cand_decs} ->
-      {to_string(cand_id), format_cue_decision(cand_id, cand_decs)}
+      %{
+        "literal_element_id" => to_string(c.id),
+        "disposition" => disposition,
+        "entity_id" => if(disposition == "character", do: occurrence["entity_id"]),
+        "reason_code" =>
+          case disposition do
+            "character" -> "supported_speaker"
+            "non_character" -> "printed_text"
+            _ -> "ambiguous_role"
+          end,
+        "evidence" => [canonical_evidence_item(c.evidence, source)]
+      }
     end)
   end
 
-  defp format_cue_decision(cand_id, cand_decs) do
-    role_dec = Map.get(cand_decs, "role") || Map.get(cand_decs, :role)
+  defp canonical_disposition(_candidate, %{"role" => "speaker"}, _printed, _directions),
+    do: "character"
 
-    %{
-      "literal_element_id" => to_string(cand_id),
-      "disposition" => cue_disposition(role_dec),
-      "entity_id" => nil,
-      "reason_code" => "supported_speaker",
-      "evidence" => [%{"span_id" => "source", "byte_start" => 0, "byte_end" => 0, "quote" => ""}]
-    }
+  defp canonical_disposition(_candidate, %{"role" => "printed_text"}, _printed, _directions),
+    do: "non_character"
+
+  defp canonical_disposition(candidate, _occurrence, printed, directions) do
+    if Enum.any?(printed, &(to_string(candidate.id) in (&1[:element_ids] || []))) or
+         Enum.any?(directions, &(&1.id == candidate.id)), do: "non_character", else: "unresolved"
   end
-
-  defp cue_disposition(%{outcome: :confident_yes, answer: %{choice: :speech}}), do: "character"
-
-  defp cue_disposition(%{outcome: :confident_yes, answer: %{choice: c}})
-       when c in [:printed, :direction],
-       do: "non_character"
-
-  defp cue_disposition(_), do: "unresolved"
 
   defp build_canonical_usage_trace(%{budget: %Budget{settled_cost: cost, exposure_state: exp}}) do
     [

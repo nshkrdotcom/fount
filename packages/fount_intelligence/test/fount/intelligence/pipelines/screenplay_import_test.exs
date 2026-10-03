@@ -73,19 +73,21 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
 
               {to_string(id),
                %{
-                 "role" => %{outcome: :confident_yes, answer: %{choice: role_choice, noul: 0.98}},
-                 "physical" => %{
-                   outcome: if(is_os, do: :confident_no, else: :confident_yes),
-                   answer: %{choice: not is_os, noul: if(is_os, do: 0.05, else: 0.95)}
+                 "role" => %{
+                   choice: role_choice,
+                   confidence: 0.98,
+                   probabilities: %{role_choice => 0.98}
                  },
+                 "physical" => %{noul: if(is_os, do: 0.05, else: 0.95)},
                  "delivery" => %{
-                   outcome: :confident_yes,
-                   answer: %{choice: if(is_os, do: :off_screen, else: :direct), noul: 0.95}
+                   choice: if(is_os, do: :off_screen, else: :direct),
+                   confidence: 0.98,
+                   probabilities: %{if(is_os, do: :off_screen, else: :direct) => 0.98}
                  }
                }}
             end)
 
-          {:ok, %{decisions: candidate_decisions, outcome: :act}}
+          {:ok, %{candidate_decisions: candidate_decisions}}
         else
           {:ok, %{outcome: :act, score: 0.95, answer: %{choice: :same_person, noul: 0.95}}}
         end
@@ -95,7 +97,9 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
         services: %{
           system_one: mock_system_one,
           observe: mock_system_one,
-          inference: fn item, _cfg -> {:ok, item, %{"role" => "speech", "status" => "resolved"}} end
+          inference: fn item, _cfg ->
+            {:ok, item, %{"role" => "speech", "status" => "resolved"}}
+          end
         },
         metadata: %{
           project_id: "00000000-0000-0000-0000-000000000001",
@@ -122,7 +126,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
         assert is_binary(entity["local_id"])
         assert entity["kind"] in ["character", "location", "document_text", "organization"]
         assert is_binary(entity["label"])
-        assert is_map(entity["evidence"])
+        assert is_list(entity["evidence"])
       end
 
       # 3. Occurrence format

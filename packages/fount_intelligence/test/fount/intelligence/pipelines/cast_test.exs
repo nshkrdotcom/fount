@@ -46,9 +46,17 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
           Map.new(state.candidates, fn c ->
             role =
               if c.text == "ALARM SOUND" do
-                %{choice: :printed, confidence: 0.96, probabilities: %{printed: 0.96, speech: 0.04}}
+                %{
+                  choice: :printed,
+                  confidence: 0.96,
+                  probabilities: %{printed: 0.96, speech: 0.04}
+                }
               else
-                %{choice: :speech, confidence: 0.98, probabilities: %{speech: 0.98, printed: 0.02}}
+                %{
+                  choice: :speech,
+                  confidence: 0.98,
+                  probabilities: %{speech: 0.98, printed: 0.02}
+                }
               end
 
             {c.id, %{"role" => role}}
@@ -97,7 +105,9 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
         evan_cand = Enum.find(state.candidates, &(&1.text == "EVAN"))
         work_order_cand = Enum.find(state.candidates, &(&1.text == "WORK ORDER"))
         mira_os_cand = Enum.find(state.candidates, &(&1.text == "MIRA" and &1.ext == "(O.S.)"))
-        _mira_norm_cand = Enum.find(state.candidates, &(&1.text == "MIRA" and &1.ext in [nil, ""]))
+
+        _mira_norm_cand =
+          Enum.find(state.candidates, &(&1.text == "MIRA" and &1.ext in [nil, ""]))
 
         # Build candidate-specific decision map
         candidate_decisions = %{}
@@ -105,7 +115,11 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
         candidate_decisions =
           if evan_cand do
             Map.put(candidate_decisions, evan_cand.id, %{
-              "role" => %{choice: :speech, confidence: 0.99, probabilities: %{speech: 0.99, printed: 0.01}},
+              "role" => %{
+                choice: :speech,
+                confidence: 0.99,
+                probabilities: %{speech: 0.99, printed: 0.01}
+              },
               "physical" => %{noul: 0.95},
               "delivery" => %{choice: :direct, confidence: 0.98, probabilities: %{direct: 0.98}}
             })
@@ -116,7 +130,11 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
         candidate_decisions =
           if work_order_cand do
             Map.put(candidate_decisions, work_order_cand.id, %{
-              "role" => %{choice: :printed, confidence: 0.97, probabilities: %{printed: 0.97, speech: 0.03}},
+              "role" => %{
+                choice: :printed,
+                confidence: 0.97,
+                probabilities: %{printed: 0.97, speech: 0.03}
+              },
               "physical" => %{noul: 0.10},
               "delivery" => %{choice: :direct, confidence: 0.90, probabilities: %{direct: 0.90}}
             })
@@ -127,11 +145,19 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
         candidate_decisions =
           if mira_os_cand do
             Map.put(candidate_decisions, mira_os_cand.id, %{
-              "role" => %{choice: :speech, confidence: 0.98, probabilities: %{speech: 0.98, printed: 0.02}},
+              "role" => %{
+                choice: :speech,
+                confidence: 0.98,
+                probabilities: %{speech: 0.98, printed: 0.02}
+              },
               # O.S. cue: physical presence is CONFIDENTLY NO (noul 0.05),
               # which is valid O.S. dialogue, NOT uncertainty!
               "physical" => %{noul: 0.05},
-              "delivery" => %{choice: :off_screen, confidence: 0.95, probabilities: %{off_screen: 0.95}}
+              "delivery" => %{
+                choice: :off_screen,
+                confidence: 0.95,
+                probabilities: %{off_screen: 0.95}
+              }
             })
           else
             candidate_decisions
@@ -169,13 +195,16 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
       assert omitted_cand != nil
 
       assert result.coverage.complete == false
+
       assert Enum.any?(result.unresolved, fn unres ->
-        unres.candidate_id == omitted_cand.id and unres.reason in [:unassessed_candidate, :missing_decision]
-      end)
+               unres.candidate_id == omitted_cand.id and
+                 unres.reason in [:unassessed_candidate, :missing_decision]
+             end)
     end
 
     test "invalid or ambiguous inference override remains unresolved and marks coverage incomplete" do
       candidate = %{id: "cand-1", text: "OFFICER", extension: nil, scene_ordinal: 1}
+
       decisions_map = %{
         "cand-1" => %{
           "role" => %{outcome: :escalate, answer: %{choice: "speech"}}
@@ -202,7 +231,16 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
     end
 
     test "inference presence and delivery overrides are applied to speaker occurrences" do
-      candidate = %{id: "cand-2", text: "PILOT", extension: nil, scene_ordinal: 1, scene_id: "s1", evidence: [], dual: nil}
+      candidate = %{
+        id: "cand-2",
+        text: "PILOT",
+        extension: nil,
+        scene_ordinal: 1,
+        scene_id: "s1",
+        evidence: [],
+        dual: nil
+      }
+
       decisions_map = %{
         "cand-2" => %{
           "role" => %{outcome: :review, answer: %{choice: "speech"}}
@@ -214,7 +252,10 @@ defmodule Fount.Intelligence.Pipelines.CastTest do
         classify_candidates: %{decisions: decisions_map},
         resolve_candidates: %{
           resolved: [
-            %{item: candidate, output: %{"role" => "speech", "presence" => false, "delivery" => "filtered"}}
+            %{
+              item: candidate,
+              output: %{"role" => "speech", "presence" => false, "delivery" => "filtered"}
+            }
           ],
           unresolvable: []
         }

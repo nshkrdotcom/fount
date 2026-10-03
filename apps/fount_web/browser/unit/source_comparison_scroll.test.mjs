@@ -47,3 +47,13 @@ test('resized papers use their current scroll ranges on the next input', () => {
   sync({currentTarget: left})
   assert.equal(right.scrollTop, 80)
 })
+
+test('fractional user movement is distinct from the mirrored position', () => {
+  const left = paper(400), right = paper(800)
+  const sync = synchronizePapers([left, right])
+  left.scrollTop = 80
+  sync({currentTarget: left})
+  right.scrollTop = 160.25
+  sync({currentTarget: right})
+  assert.equal(left.scrollTop, 80.125)
+})

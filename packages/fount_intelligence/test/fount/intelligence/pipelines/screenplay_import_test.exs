@@ -1,6 +1,7 @@
 defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
   use ExUnit.Case, async: true
 
+  alias Fount.Intelligence.ImportIdentity
   alias Fount.Intelligence.Pipeline.{Artifact, Context, Runner}
   alias Fount.Intelligence.Pipelines.ScreenplayImport
 
@@ -26,4 +27,157 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
     end
   end
 
+  describe "run/2 public entry point and canonical assessment contract" do
+    test "fails actionably on nil or invalid source" do
+      assert {:error, {:invalid_source, _}} = ScreenplayImport.run(nil, [])
+      assert {:error, {:invalid_source, _}} = ScreenplayImport.run(123, [])
+    end
+
+    test "fails actionably when required services are missing without mocks" do
+      fountain = """
+      INT. COFFEE SHOP - DAY
+
+      ALICE
+      Hello world.
+      """
+
+      assert {:error, {:missing_service, :system_one}} =
+               ScreenplayImport.run(fountain, services: %{})
+    end
+
+    test "executes pipeline end-to-end and produces canonical assessment contract matching host store" do
+      fountain = """
+      INT. COFFEE SHOP - DAY
+
+      ALICE
+      Hello world.
+
+      BOB (O.S.)
+      Can you hear me?
+
+      INSERT: RECEIPT
+      A paper on the table.
+      """
+
+      mock_system_one = fn state, _questions ->
+        if is_map(state) and Map.has_key?(state, :candidates) do
+          candidate_decisions =
+            Map.new(state.candidates, fn c ->
+              text = c[:text] || c["text"] || ""
+              ext = c[:ext] || c["ext"] || ""
+              id = c[:id] || c["id"]
+
+              is_printed = String.contains?(text, "INSERT") or String.contains?(text, "RECEIPT")
+              role_choice = if is_printed, do: :printed, else: :speech
+              is_os = String.contains?(ext, "O.S.")
+
+              {to_string(id),
+               %{
+                 "role" => %{outcome: :confident_yes, answer: %{choice: role_choice, noul: 0.98}},
+                 "physical" => %{
+                   outcome: if(is_os, do: :confident_no, else: :confident_yes),
+                   answer: %{choice: not is_os, noul: if(is_os, do: 0.05, else: 0.95)}
+                 },
+                 "delivery" => %{
+                   outcome: :confident_yes,
+                   answer: %{choice: if(is_os, do: :off_screen, else: :direct), noul: 0.95}
+                 }
+               }}
+            end)
+
+          {:ok, %{decisions: candidate_decisions, outcome: :act}}
+        else
+          {:ok, %{outcome: :act, score: 0.95, answer: %{choice: :same_person, noul: 0.95}}}
+        end
+      end
+
+      opts = [
+        services: %{
+          system_one: mock_system_one,
+          observe: mock_system_one,
+          inference: fn item, _cfg -> {:ok, item, %{"role" => "speech", "status" => "resolved"}} end
+        },
+        metadata: %{
+          project_id: "00000000-0000-0000-0000-000000000001",
+          screenplay_id: "00000000-0000-0000-0000-000000000002",
+          revision_id: "00000000-0000-0000-0000-000000000003"
+        }
+      ]
+
+      assert {:ok, canonical} = ScreenplayImport.run(fountain, opts)
+
+      # 1. Canonical top-level contract (string keys matching FountWeb.SemanticStore)
+      assert canonical["schema_version"] == "semantic_import_v2"
+      assert is_list(canonical["entities"])
+      assert is_list(canonical["occurrences"])
+      assert is_list(canonical["headings"])
+      assert is_map(canonical["span_bindings"])
+      assert is_map(canonical["coverage"])
+      assert is_list(canonical["unresolved"])
+      assert is_list(canonical["usage_trace"])
+      assert is_map(canonical["summary"])
+
+      # 2. Entity format
+      for entity <- canonical["entities"] do
+        assert is_binary(entity["local_id"])
+        assert entity["kind"] in ["character", "location", "document_text", "organization"]
+        assert is_binary(entity["label"])
+        assert is_map(entity["evidence"])
+      end
+
+      # 3. Occurrence format
+      for occ <- canonical["occurrences"] do
+        assert is_binary(occ["local_id"])
+        assert is_binary(occ["entity_id"])
+        assert is_binary(occ["role"])
+        assert is_list(occ["evidence"])
+        assert occ["certainty"] in ["supported", "uncertain", "unresolved"]
+      end
+
+      # 4. Heading format
+      for heading <- canonical["headings"] do
+        assert is_binary(heading["place_entity_id"])
+        assert is_binary(heading["element_id"])
+        assert is_binary(heading["text"])
+      end
+
+      # 5. Span bindings format (map of span_id to byte_start and byte_end)
+      for {_span_id, span} <- canonical["span_bindings"] do
+        assert is_integer(span["byte_start"])
+        assert is_integer(span["byte_end"])
+        assert span["byte_start"] <= span["byte_end"]
+      end
+
+      # 6. Verify ImportIdentity can compute handles and support sets from canonical output
+      for entity <- canonical["entities"] do
+        entity_occs =
+          Enum.filter(canonical["occurrences"], &(&1["entity_id"] == entity["local_id"]))
+
+        support =
+          ImportIdentity.support_set(
+            entity["kind"],
+            entity_occs,
+            canonical["span_bindings"]
+          )
+
+        assert is_list(support)
+
+        assessment_meta = %{
+          "project_id" => "00000000-0000-0000-0000-000000000001",
+          "revision_id" => "00000000-0000-0000-0000-000000000003"
+        }
+
+        handle_id =
+          ImportIdentity.handle(
+            assessment_meta,
+            entity,
+            entity_occs,
+            canonical["span_bindings"]
+          )
+
+        assert is_binary(handle_id)
+        assert byte_size(handle_id) == 36
+      end
+    end
+  end
 end

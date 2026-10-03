@@ -202,7 +202,10 @@ defmodule FountWeb.Services do
   end
 
   defp semantic_worker_step_opts(owner_id, run) do
-    with {:ok, client} <- assessment_client() do
+    screenplay_id = run["screenplay_id"]
+
+    with {:ok, client} <- assessment_client(),
+         {:ok, observe} <- observe_provider(screenplay_id, run) do
       callback = fn
         :recovery, payload ->
           FountWeb.SemanticStore.fail_interrupted_assessment(
@@ -238,6 +241,8 @@ defmodule FountWeb.Services do
       {:ok,
        [
          inference: client,
+         observe: observe,
+         system_one: observe,
          semantic_store: callback,
          lease_ms: 15_000,
          heartbeat_ms: 5_000,

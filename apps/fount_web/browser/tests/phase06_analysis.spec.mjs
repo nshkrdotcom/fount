@@ -146,12 +146,16 @@ test('stored fixtures prove all states, finite graph controls, comparable histor
   await page.getByLabel('Earlier / A').selectOption(f.left);
   await page.getByLabel('Later / B').selectOption(f.right);
   await page.getByRole('button', {name: 'Compare stored evidence'}).click();
+  await expect(page).toHaveURL(url => url.searchParams.get('left') === f.left && url.searchParams.get('right') === f.right);
+  await expect(page.locator('[data-phx-main]')).toHaveClass(/phx-connected/);
   await expect(page.locator('[data-comparison-state]')).toHaveAttribute('data-comparison-state', 'comparable');
   const delta = page.locator('#analysis-comparison tr').filter({hasText: 'coverage.observed'});
   await expect(delta.locator('td')).toHaveText(['coverage.observed', '2', '5', '3']);
   await expect(page.locator('.comparison-uncertainty')).toContainText('Stored uncertainty');
   await page.getByLabel('Later / B').selectOption(f.other);
   await page.getByRole('button', {name: 'Compare stored evidence'}).click();
+  await expect(page).toHaveURL(url => url.searchParams.get('left') === f.left && url.searchParams.get('right') === f.other);
+  await expect(page.locator('[data-phx-main]')).toHaveClass(/phx-connected/);
   await expect(page.locator('[data-comparison-state]')).toHaveAttribute('data-comparison-state', 'incomparable');
   await expect(page.locator('[data-comparison-state]')).toContainText('provider/model fingerprint');
 });

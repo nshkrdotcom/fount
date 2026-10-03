@@ -9,8 +9,9 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
   @behaviour Fount.Intelligence.Pipeline.StageHandler
 
-  alias Fount.Intelligence.Pipeline.{Context, Definition, Stage}
+  alias Fount.Intelligence.Pipeline.{Context, Definition, ObserveBridge, Stage}
   alias Fount.Intelligence.Pipelines.Questions
+  alias Fount.Observe.Error
   alias Fount.Semantics.SourceInventory
 
   @doc "Builds the Cast pipeline definition."
@@ -214,7 +215,7 @@ defmodule Fount.Intelligence.Pipelines.Cast do
   # ============================================================================
 
   @doc "Groups candidates into scene-bounded packs for efficient System One evaluation."
-  def pack_candidates(_context, inputs, config) do
+  def pack_candidates(context, inputs, config) do
     target_size =
       cond do
         is_map(config) -> Map.get(config, :target_pack_size, 20)
@@ -267,7 +268,72 @@ defmodule Fount.Intelligence.Pipelines.Cast do
         end)
       end)
 
-    {:ok, %{packs: packs, total_packs: length(packs)}}
+    context = %{
+      context
+      | opts: Keyword.put(context.opts, :screenplay, inputs[:extract_candidates][:screenplay])
+    }
+
+    Enum.reduce_while(packs, {:ok, []}, fn pack, {:ok, bounded} ->
+      case bound_pack(pack, context) do
+        {:ok, split} -> {:cont, {:ok, bounded ++ split}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, bounded} -> {:ok, %{packs: bounded, total_packs: length(bounded)}}
+      error -> error
+    end
+  end
+
+  defp bound_pack(pack, context) do
+    {state, questions} = to_pack(pack, context)
+
+    result =
+      with {:ok, request} <- ObserveBridge.build_request(pack.id, state, context, pack),
+           {:ok, estimate} <- Fount.Observe.preflight([request], questions) do
+        input_bytes = hd(estimate["states"])["semantic_input_bytes"]
+
+        if input_bytes + estimate["measurement_spec_bytes"] <=
+             estimate["caps"]["max_context_bytes"],
+           do: :ok,
+           else: {:error, Error.new(:state_too_large)}
+      end
+
+    case result do
+      :ok ->
+        {:ok, [pack]}
+
+      {:error, %Error{class: :state_too_large}} when length(pack.candidates) > 1 ->
+        split_at = div(length(pack.candidates), 2)
+        {left, right} = Enum.split(pack.candidates, split_at)
+        {left_state, right_state} = Enum.split(pack.state.candidates, split_at)
+
+        with {:ok, first} <-
+               bound_pack(
+                 %{
+                   pack
+                   | id: pack.id <> "-1",
+                     candidates: left,
+                     state: %{pack.state | candidates: left_state}
+                 },
+                 context
+               ),
+             {:ok, second} <-
+               bound_pack(
+                 %{
+                   pack
+                   | id: pack.id <> "-2",
+                     candidates: right,
+                     state: %{pack.state | candidates: right_state}
+                 },
+                 context
+               ) do
+          {:ok, first ++ second}
+        end
+
+      error ->
+        error
+    end
   end
 
   # ============================================================================

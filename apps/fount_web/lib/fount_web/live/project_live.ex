@@ -413,21 +413,25 @@ defmodule FountWeb.ProjectLive do
             maxlength="160"
           />
           <div class="semantic-import-consent">
-            <label :if={@assessment_service["configured"]}>
-              <input
-                type="checkbox"
-                name="project[assess_source]"
-                value="true"
-                checked={Map.get(@preferences, "semantic_assessment_default", true) == true}
-              /> Assess cast &amp; locations after import
-            </label>
-            <label :if={@assessment_service["configured"]} class="scope-note">
-              <input
-                type="checkbox"
-                name="project[remember_assessment_default]"
-                value="true"
-              /> Remember this assessment choice for future imports
-            </label>
+            <div :if={@assessment_service["configured"]} class="import-assessment-choice">
+              <label for="import-assessment">After import</label>
+              <select id="import-assessment" name="project[assess_source]">
+                <option
+                  value="true"
+                  selected={Map.get(@preferences, "semantic_assessment_default", true) == true}
+                >
+                  Assess cast and locations
+                </option>
+                <option
+                  value="false"
+                  selected={Map.get(@preferences, "semantic_assessment_default", true) == false}
+                >
+                  Import without assessment
+                </option>
+              </select>
+              <input type="hidden" name="project[remember_assessment_default]" value="true" />
+              <p class="scope-note">Your choice is remembered for future imports.</p>
+            </div>
             <p :if={@assessment_service["configured"]} class="scope-note">
               Uses {@assessment_service["model"]} with {@assessment_service["reasoning_effort"]} reasoning. The screenplay source ({@pending_import.import[
                 "source_bytes"
@@ -437,7 +441,11 @@ defmodule FountWeb.ProjectLive do
               Model assessment: {@assessment_service["label"]}. Import and manual Cast/Locations review remain provider-free.
             </p>
           </div>
-          <button type="submit">Open screenplay</button>
+          <button type="submit" phx-disable-with="Opening screenplay…">Open screenplay</button>
+          <div class="import-launch-progress" role="status" aria-live="polite">
+            <span class="ui-state__spinner" aria-hidden="true">◌</span>
+            Importing screenplay and preparing assessment…
+          </div>
         </form>
       </section>
 

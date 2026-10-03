@@ -84,7 +84,7 @@ defmodule Fount.Intelligence.Pipeline.InferenceBridge do
       is_map(object) and
         Enum.sort(Map.keys(object)) == Enum.sort(~w(role presence delivery confidence)) and
         object["role"] in (@valid_roles ++ ["ambiguous"]) and is_boolean(object["presence"]) and
-        object["delivery"] in ~w(direct off_screen voice_over filtered) and
+        object["delivery"] in ~w(direct off_screen voice_over filtered unknown) and
         is_number(object["confidence"]) and object["confidence"] >= 0 and
         object["confidence"] <= 1
 

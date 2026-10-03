@@ -1,6 +1,7 @@
 defmodule Fount.Intelligence.Pipeline.Dispatch do
   @moduledoc "Bridges System One calls to the caller's existing durable Run dispatch hook."
   alias Fount.Observe.{Cancellation, Error, Question}
+  alias Fount.Screenplay.Model
   alias Fount.Writing.CanonicalJSON
 
   def call(context, pack, state, questions, fun) do
@@ -20,7 +21,7 @@ defmodule Fount.Intelligence.Pipeline.Dispatch do
 
   defp audited_call(hook, pack, state, questions, fun) do
     snapshot = %{
-      "state" => state |> Jason.encode!() |> Jason.decode!(),
+      "state" => Model.plain(state),
       "questions" =>
         Enum.map(questions, fn {key, q} ->
           %{"key" => key, "spec" => Question.specification(q)}

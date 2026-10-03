@@ -1,8 +1,78 @@
 defmodule Fount.Intelligence.Pipelines.CastTest do
   use ExUnit.Case, async: true
 
-  alias Fount.Intelligence.Pipeline.{Artifact, Budget, Context, Definition, Runner, Stage}
+  alias Fount.Intelligence.Pipeline.{
+    Artifact,
+    Budget,
+    Context,
+    Definition,
+    InferenceBridge,
+    ObserveBridge,
+    Runner,
+    Stage
+  }
+
   alias Fount.Intelligence.Pipelines.Cast
+
+  test "dense scene packs fit actual Observe context limits without losing candidates" do
+    source =
+      "INT. LAB - DAY\n\n" <>
+        Enum.map_join(1..20, "\n\n", fn i ->
+          String.duplicate("A console flickers beside the technician. ", 12) <>
+            "\n\nTECHNICIAN #{i}\n" <>
+            String.duplicate("The reading changes while we watch the console. ", 12)
+        end)
+
+    context = Context.new(source: source)
+    assert {:ok, extracted} = Cast.extract_candidates(context, %{}, %{})
+    context = %{context | opts: [screenplay: extracted.screenplay]}
+
+    assert {:ok, %{packs: packs}} =
+             Cast.pack_candidates(context, %{extract_candidates: extracted}, %{})
+
+    assert length(packs) > 1
+    assert Enum.flat_map(packs, & &1.candidates) == extracted.candidates
+
+    for pack <- packs do
+      {state, questions} = Cast.to_pack(pack, context)
+
+      assert {:ok, request} =
+               ObserveBridge.build_request(
+                 pack.id,
+                 state,
+                 context,
+                 pack
+               )
+
+      assert {:ok, plan} = Fount.Observe.preflight([request], questions)
+
+      assert hd(plan["states"])["semantic_input_bytes"] + plan["measurement_spec_bytes"] <=
+               plan["caps"]["max_context_bytes"]
+    end
+  end
+
+  test "targeted completion accepts schema-valid unknown delivery for printed text" do
+    output = %{
+      "role" => "printed",
+      "presence" => false,
+      "delivery" => "unknown",
+      "confidence" => 0.95
+    }
+
+    assert :ok = InferenceBridge.validate(nil, output)
+
+    assert :ok =
+             InferenceBridge.validate(
+               %{items: [%{id: "printed-cue"}]},
+               %{"resolutions" => [Map.put(output, "id", "printed-cue")]}
+             )
+
+    assert {:error, :invalid_candidate_resolution} =
+             InferenceBridge.validate(
+               nil,
+               Map.put(output, "delivery", "fabricated")
+             )
+  end
 
   describe "definition/1" do
     test "constructs valid pipeline definition with 5 stages" do

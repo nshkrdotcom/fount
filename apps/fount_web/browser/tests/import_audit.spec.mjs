@@ -20,8 +20,8 @@ for (const width of [1440, 390]) {
     });
     await page.getByRole('button', {name: 'Preview import'}).click();
     await expect(page.getByText('Character identities are unverified', {exact: false})).toBeVisible();
-    const consent = page.getByLabel('Assess cast & locations after import');
-    if (await consent.isVisible()) await consent.uncheck();
+    const consent = page.getByLabel('After import', {exact:true});
+    if (await consent.isVisible()) await consent.selectOption('false');
     await page.getByRole('button', {name: 'Open screenplay'}).click();
     await expect(page).toHaveURL(/\/p\/[^/]+$/);
     await workspaceReady(page);

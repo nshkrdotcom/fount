@@ -1,8 +1,53 @@
 defmodule Fount.Intelligence.Pipeline.ObserveBridgeTest do
   use ExUnit.Case, async: true
 
-  alias Fount.Intelligence.Pipeline.{Context, ObserveBridge}
+  alias Fount.Intelligence.Pipeline.{Context, Dispatch, ObserveBridge}
+  alias Fount.Intelligence.Pipelines.PrintedText
   alias Fount.Observe.{Distribution, Observation, Question, Sandbox}
+
+  test "durable dispatch serializes real PrintedText span structs losslessly" do
+    source = "INT. OFFICE - DAY\n\n!INSERT: WORK ORDER\n\n!AUTHORIZED STAFF ONLY\n"
+
+    screenplay =
+      source |> Fount.parse!() |> Fount.Screenplay.from_document(cast_resolution: :manual)
+
+    parent = self()
+
+    hook = fn phase, attrs ->
+      send(parent, {phase, attrs})
+      :ok
+    end
+
+    context =
+      Context.new(
+        source: source,
+        opts: [screenplay: screenplay, dispatch_hook: hook]
+      )
+
+    assert {:ok, extracted} =
+             PrintedText.extract_non_characters(context, %{}, %{})
+
+    [pack | _] =
+      PrintedText.packs(context, %{extract_non_characters: extracted})
+
+    {state, questions} = PrintedText.to_pack(pack, context)
+
+    assert {:ok, ^pack, %{answers: %{}}} =
+             Dispatch.call(context, pack, state, questions, fn ->
+               {:ok, pack, %{answers: %{}}}
+             end)
+
+    assert_receive {:before, attrs}
+
+    assert attrs.request_snapshot["state"]["evidence"]["source_span"]["byte_start"] ==
+             pack.candidate.source_span.byte_start
+
+    assert attrs.request_snapshot["state"]["evidence"]["source_span"]["byte_end"] ==
+             pack.candidate.source_span.byte_end
+
+    assert_receive {:after, _}
+    assert_receive {:validation, _}
+  end
 
   describe "unpack_distribution/1" do
     test "unpacks choice distribution" do

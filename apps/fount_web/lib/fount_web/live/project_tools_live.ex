@@ -58,7 +58,7 @@ defmodule FountWeb.ProjectToolsLive do
 
   @impl true
   def handle_event("browse_cast", %{"cast" => params}, socket) do
-    {:noreply, assign(socket, :cast_query, params["name"] || "") |> assign(:cast_page, 0)}
+    {:noreply, assign(socket, :cast_query, params["name"] || "") |> assign(:cast_page, -1)}
   end
 
   def handle_event("cue_page", %{"group_id" => id, "direction" => direction}, socket) do
@@ -76,8 +76,15 @@ defmodule FountWeb.ProjectToolsLive do
 
   @impl true
   def handle_event("cast_page", %{"direction" => direction}, socket) do
-    delta = if direction == "next", do: 1, else: -1
-    {:noreply, assign(socket, :cast_page, max(socket.assigns.cast_page + delta, 0))}
+    page =
+      case direction do
+        "all" -> -1
+        "paged" -> 0
+        "next" -> socket.assigns.cast_page + 1
+        "previous" -> max(socket.assigns.cast_page - 1, 0)
+      end
+
+    {:noreply, assign(socket, :cast_page, page)}
   end
 
   @impl true
@@ -1047,7 +1054,7 @@ defmodule FountWeb.ProjectToolsLive do
         Enum.count(cue_groups, &(cast_query == "" or &1.display_spelling == cast_query))
       )
 
-    cast_page = min(socket.assigns[:cast_page] || 0, div(max(matching_count - 1, 0), 20))
+    cast_page = min(socket.assigns[:cast_page] || -1, div(max(matching_count - 1, 0), 20))
 
     note_filters =
       socket.assigns[:note_filters] || %{"query" => "", "status" => "", "category" => ""}
@@ -1109,8 +1116,11 @@ defmodule FountWeb.ProjectToolsLive do
   defp visible_cast(characters, query, page) do
     characters
     |> Enum.filter(&(query == "" or &1.display_name == query))
-    |> Enum.slice(page * 20, 20)
+    |> cast_slice(page)
   end
+
+  defp cast_slice(items, page) when page < 0, do: items
+  defp cast_slice(items, page), do: Enum.slice(items, page * 20, 20)
 
   defp cast_groups(characters, groups) do
     (Enum.map(groups, &{&1.display_spelling, &1.cue_count}) ++
@@ -1121,7 +1131,7 @@ defmodule FountWeb.ProjectToolsLive do
   defp visible_cue_groups(groups, query, page) do
     groups
     |> Enum.filter(&(query == "" or &1.display_spelling == query))
-    |> Enum.slice(page * 20, 20)
+    |> cast_slice(page)
   end
 
   defp visible_cue_occurrences(group, pages),
@@ -1688,7 +1698,7 @@ defmodule FountWeb.ProjectToolsLive do
 
   defp semantic_terminal_detail("failed"),
     do:
-      "Assessment failed without changing the screenplay. The exact failure is retained in Work; retry creates a new source-bound attempt."
+      "Assessment failed, so no model cast suggestions are available. The source cues below remain unverified. Open in Work for the failure details, or retry assessment. Screenplay text is unchanged."
 
   defp semantic_terminal_detail("cancelled"),
     do:
@@ -2601,7 +2611,14 @@ defmodule FountWeb.ProjectToolsLive do
           <div>
             <p class="eyebrow">Model assessment</p><strong>{semantic_assessment_label(@semantic)}</strong>
           </div>
-          <p>{semantic_assessment_detail(@semantic, @semantic_service)}</p>
+          <FountWeb.CoreComponents.loading_state
+            :if={semantic_assessment_running?(@semantic)}
+            title="Assessing cast and locations…"
+            detail={semantic_assessment_detail(@semantic, @semantic_service)}
+          />
+          <p :if={!semantic_assessment_running?(@semantic)}>
+            {semantic_assessment_detail(@semantic, @semantic_service)}
+          </p>
           <div class="inline-actions">
             <button
               :if={semantic_assessment_launchable?(@semantic, @semantic_service)}
@@ -2645,7 +2662,9 @@ defmodule FountWeb.ProjectToolsLive do
         >
           <h2>Browse source cue groups</h2>
           <p>
-            {length(@characters)} suggested or reviewed people; {length(@cue_groups)} unverified source cue groups. Repeated spelling does not prove the same person. Showing at most 20 cards in each section.
+            {length(@characters)} suggested or reviewed people; {length(@cue_groups)} unverified source cue groups. Repeated spelling does not prove the same person.
+            <span :if={@cast_page < 0}>Showing all groups.</span>
+            <span :if={@cast_page >= 0}>Showing 20 groups per page.</span>
           </p>
           <form id="cast-cue-filter" phx-change="browse_cast">
             <label for="cast-cue-name">Cue spelling</label>
@@ -2661,12 +2680,14 @@ defmodule FountWeb.ProjectToolsLive do
             </select>
           </form>
           <button
+            :if={@cast_page >= 0}
             type="button"
             phx-click="cast_page"
             phx-value-direction="previous"
             disabled={@cast_page == 0}
           >Previous groups</button>
           <button
+            :if={@cast_page >= 0}
             type="button"
             phx-click="cast_page"
             phx-value-direction="next"
@@ -2675,7 +2696,22 @@ defmodule FountWeb.ProjectToolsLive do
                 length(visible_cue_groups(@cue_groups, @cast_query, @cast_page + 1)) == 0
             }
           >Next groups</button>
-          <p>Page {@cast_page + 1}</p>
+          <button
+            type="button"
+            phx-click="cast_page"
+            phx-value-direction={if @cast_page < 0, do: "paged", else: "all"}
+          >{if @cast_page < 0, do: "Show 20 per page", else: "Show all groups"}</button>
+          <p :if={@cast_page >= 0}>
+            Page {@cast_page + 1} of {max(
+              1,
+              ceil(
+                max(
+                  length(visible_cast(@characters, @cast_query, -1)),
+                  length(visible_cue_groups(@cue_groups, @cast_query, -1))
+                ) / 20
+              )
+            )}
+          </p>
         </section>
         <details
           :if={@semantic[:inventory] && @semantic.inventory["import_audit"]}
@@ -3105,7 +3141,14 @@ defmodule FountWeb.ProjectToolsLive do
           <div>
             <p class="eyebrow">Model assessment</p><strong>{semantic_assessment_label(@semantic)}</strong>
           </div>
-          <p>{semantic_assessment_detail(@semantic, @semantic_service)}</p>
+          <FountWeb.CoreComponents.loading_state
+            :if={semantic_assessment_running?(@semantic)}
+            title="Assessing cast and locations…"
+            detail={semantic_assessment_detail(@semantic, @semantic_service)}
+          />
+          <p :if={!semantic_assessment_running?(@semantic)}>
+            {semantic_assessment_detail(@semantic, @semantic_service)}
+          </p>
           <div class="inline-actions">
             <button
               :if={semantic_assessment_launchable?(@semantic, @semantic_service)}

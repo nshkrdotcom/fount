@@ -16,11 +16,11 @@ async function importWithAssessment(page,name){
   await page.locator('input[type=file]').setInputFiles({name:`${name}.fountain`,mimeType:'text/plain',buffer:Buffer.from(source)});
   await page.getByRole('button',{name:'Preview import'}).click();
   await expect(page.getByRole('heading',{name:`${name}.fountain`})).toBeVisible();
-  const consent=page.getByLabel('Assess cast & locations after import');
+  const consent=page.getByLabel('After import', {exact:true});
   await expect(consent).toBeVisible();
   await expect(page.locator('.semantic-import-consent')).toContainText('gpt-6.1-sol');
   await expect(page.locator('.semantic-import-consent')).toContainText('low reasoning');
-  await consent.check();
+  await consent.selectOption('true');
   await page.getByRole('button',{name:'Open screenplay'}).click();
   await expect(page).toHaveURL(/\/p\/[^/]+$/);
   await workspaceReady(page);

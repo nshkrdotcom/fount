@@ -4,7 +4,7 @@
 
 ## UX01 project experience
 
-The current host is project-first. `/` and `/new` are the screenplay desk; project routes live under `/p/:key`. Importing pages starts a durable source assessment by default when the assessment service is configured. The import preview lets the writer opt out and remembers a saved preference. Starting blank, opening the provider-free LAST RETURN example, reading and manually editing pages do not create a Run. Creative work still starts from **Work on it**.
+The current host is project-first. `/` and `/new` are the screenplay desk; project routes live under `/p/:key`. Importing pages starts a durable source assessment by default when the assessment service is configured. The import preview offers an assessment dropdown and remembers the selected choice automatically. Reading and Cast show ongoing assessment progress and update automatically. Cast displays all source groups by default, with optional pagination. Starting blank, opening the provider-free LAST RETURN example, reading and manually editing pages do not create a Run. Creative work still starts from **Work on it**.
 
 The project shell uses owner-scoped human project keys for navigation and keeps exact screenplay/revision/candidate identities internal. Current, working and proposed pages remain distinct. Saving working or proposed pages never advances the accepted screenplay; exact candidate acceptance remains a separate Core-authorized action. Contextual Help, optional About/Script facts and named source labels are host presentation concerns rather than new package schemas.
 

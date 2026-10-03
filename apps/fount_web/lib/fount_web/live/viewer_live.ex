@@ -10,6 +10,7 @@ defmodule FountWeb.ViewerLive do
 
     case ProjectContext.load(owner, project_key, source: source) do
       {:ok, context} ->
+        if connected?(socket), do: Process.send_after(self(), :refresh_import_assessment, 1_000)
         _ = ProjectContext.remember(owner, project_key, "reading")
         prefs = FountWeb.Store.owner_preferences(Fount.Repo, owner)
 
@@ -34,6 +35,22 @@ defmodule FountWeb.ViewerLive do
          socket
          |> put_flash(:error, "That screenplay is not available in your workspace.")
          |> redirect(to: "/")}
+    end
+  end
+
+  @impl true
+  def handle_info(:refresh_import_assessment, socket) do
+    if socket.assigns.context.semantic[:assessment_state] in [:queued, :running] do
+      Process.send_after(self(), :refresh_import_assessment, 1_000)
+
+      case ProjectContext.load(socket.assigns.current_owner, socket.assigns.project["key"],
+             source: socket.assigns.selected_source.token
+           ) do
+        {:ok, context} -> {:noreply, assign(socket, :context, context)}
+        _ -> {:noreply, socket}
+      end
+    else
+      {:noreply, socket}
     end
   end
 
@@ -306,6 +323,22 @@ defmodule FountWeb.ViewerLive do
         <a href={"/p/#{@project["key"]}/exports"}>Export</a>
         <a href={"/help?project=#{URI.encode_www_form(@project["key"])}#reading"}>Help</a>
       </nav>
+
+      <section
+        :if={@context.semantic[:assessment_state] in [:queued, :running, :failed]}
+        id="import-assessment-progress"
+        class="card semantic-assessment-strip"
+      >
+        <FountWeb.CoreComponents.loading_state
+          :if={@context.semantic[:assessment_state] in [:queued, :running]}
+          title="Assessing cast and locations…"
+          detail="You can read while assessment works. This page updates automatically."
+        />
+        <p :if={@context.semantic[:assessment_state] == :failed}>
+          Cast and location assessment failed. Open Cast for details and retry.
+        </p>
+        <a href={"/p/#{@project["key"]}/cast"}>View cast and assessment</a>
+      </section>
 
       <FountWeb.Components.SourceComparison.comparison
         :if={@selected_source.kind != :current}

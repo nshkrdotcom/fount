@@ -38,7 +38,12 @@ defmodule Fount.Intelligence.Pipeline.StageHandler do
   @doc """
   Optional: custom evaluator for an individual pack.
   """
-  @callback evaluate_pack(pack :: term(), context :: Context.t(), budget :: term(), config :: map()) ::
+  @callback evaluate_pack(
+              pack :: term(),
+              context :: Context.t(),
+              budget :: term(),
+              config :: map()
+            ) ::
               {:ok, term(), term()} | {:error, term()}
 
   @doc """

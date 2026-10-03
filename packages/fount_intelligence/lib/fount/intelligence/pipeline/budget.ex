@@ -92,7 +92,9 @@ defmodule Fount.Intelligence.Pipeline.Budget do
 
     new_reserved = round_currency(max(0.0, budget.reserved_cost - res))
     new_settled = round_currency(budget.settled_cost + actual)
-    exhausted? = budget.exhausted? or (round_currency(new_settled + new_reserved) >= budget.max_cost)
+
+    exhausted? =
+      budget.exhausted? or round_currency(new_settled + new_reserved) >= budget.max_cost
 
     %{
       budget

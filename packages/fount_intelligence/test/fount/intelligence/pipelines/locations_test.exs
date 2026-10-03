@@ -11,6 +11,7 @@ defmodule Fount.Intelligence.Pipelines.LocationsTest do
       assert length(defn.stages) == 3
 
       assert {:ok, sorted} = Runner.topological_sort(defn.stages)
+
       assert Enum.map(sorted, & &1.id) == [
                :extract_headings,
                :canonicalize_locations,

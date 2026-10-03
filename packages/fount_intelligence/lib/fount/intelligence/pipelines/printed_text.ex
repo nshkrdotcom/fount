@@ -47,18 +47,25 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
   def execute(_context, _inputs, _config), do: {:ok, %{}}
 
   # ============================================================================
+  @printed_prefixes [
+    "TITLE",
+    "INSERT",
+    "SUPER:",
+    "CHYRON:",
+    "ON SCREEN",
+    "ON THE ",
+    "ON EVAN'S",
+    "COUNT "
+  ]
+  @printed_contains [" / ", "OFFICE:", "CHARGE"]
+
+  # ============================================================================
   # Stage 1: Extract Non-Character Candidates
   # ============================================================================
 
   @doc "Extracts printed text cues, inserts, and entity candidates from screenplay elements."
   def extract_non_characters(context, _inputs, _config) do
-    source_text =
-      case context.source do
-        binary when is_binary(binary) -> binary
-        %{raw: raw} when is_binary(raw) -> raw
-        other -> raise ArgumentError, "Invalid screenplay source: #{inspect(other)}"
-      end
-
+    source_text = extract_source_text(context.source)
     doc = Fount.parse!(source_text)
     screenplay = Fount.Screenplay.from_document(doc, cast_resolution: :manual)
 
@@ -70,86 +77,117 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
     elements = doc.ir.elements
     total_elements = length(elements)
 
-    # Process elements with lookahead for dialogue payload
     {candidates, _} =
       elements
       |> Enum.with_index()
-      |> Enum.reduce({[], {nil, 0}}, fn {elem, idx}, {acc, {curr_scene, curr_ord}} ->
-        case elem.type do
-          :scene_heading ->
-            {scene, ord} = Map.get(scenes_by_heading_id, elem.id, {nil, curr_ord + 1})
-            {acc, {scene, ord}}
-
-          :character ->
-            text = String.trim(elem.text)
-            if printed_cue?(text) do
-              # Lookahead to check if the next element is dialogue containing document body
-              payload_text =
-                if idx + 1 < total_elements do
-                  next_elem = Enum.at(elements, idx + 1)
-                  if next_elem.type == :dialogue, do: String.trim(next_elem.text), else: nil
-                else
-                  nil
-                end
-
-              candidate = %{
-                type: :printed_cue,
-                text: text,
-                payload_text: payload_text,
-                clean_text: clean_marker_text(text),
-                element_id: elem.id,
-                scene_ordinal: curr_ord,
-                source_span: elem.source_span,
-                content_span: elem.content_span
-              }
-              {[candidate | acc], {curr_scene, curr_ord}}
-            else
-              {acc, {curr_scene, curr_ord}}
-            end
-
-          :centered ->
-            text = String.trim(elem.text)
-            candidate = %{
-              type: :centered_title,
-              text: text,
-              payload_text: text,
-              clean_text: text,
-              element_id: elem.id,
-              scene_ordinal: curr_ord,
-              source_span: elem.source_span,
-              content_span: elem.content_span
-            }
-            {[candidate | acc], {curr_scene, curr_ord}}
-
-          :action ->
-            text = String.trim(elem.text)
-            action_candidates = extract_action_candidates(text, elem, curr_ord)
-            # Maintain forward order of lines within action element
-            {Enum.reverse(action_candidates) ++ acc, {curr_scene, curr_ord}}
-
-          _ ->
-            {acc, {curr_scene, curr_ord}}
-        end
+      |> Enum.reduce({[], {nil, 0}}, fn item, acc_state ->
+        process_element(item, acc_state, scenes_by_heading_id, elements, total_elements)
       end)
 
     {:ok, %{candidates: Enum.reverse(candidates), total_candidates: length(candidates)}}
   end
 
+  defp extract_source_text(binary) when is_binary(binary), do: binary
+  defp extract_source_text(%{raw: raw}) when is_binary(raw), do: raw
+
+  defp extract_source_text(other),
+    do: raise(ArgumentError, "Invalid screenplay source: #{inspect(other)}")
+
+  defp process_element(
+         {%{type: :scene_heading} = elem, _idx},
+         {acc, {_curr_scene, curr_ord}},
+         scenes_by_heading_id,
+         _elements,
+         _total
+       ) do
+    {scene, ord} = Map.get(scenes_by_heading_id, elem.id, {nil, curr_ord + 1})
+    {acc, {scene, ord}}
+  end
+
+  defp process_element(
+         {%{type: :character} = elem, idx},
+         {acc, {curr_scene, curr_ord}},
+         _scenes,
+         elements,
+         total
+       ) do
+    text = String.trim(elem.text)
+
+    if printed_cue?(text) do
+      candidate =
+        build_printed_candidate(elem, text, next_dialogue_payload(elements, idx, total), curr_ord)
+
+      {[candidate | acc], {curr_scene, curr_ord}}
+    else
+      {acc, {curr_scene, curr_ord}}
+    end
+  end
+
+  defp process_element(
+         {%{type: :centered} = elem, _idx},
+         {acc, {curr_scene, curr_ord}},
+         _scenes,
+         _elements,
+         _total
+       ) do
+    text = String.trim(elem.text)
+
+    candidate = %{
+      type: :centered_title,
+      text: text,
+      payload_text: text,
+      clean_text: text,
+      element_id: elem.id,
+      scene_ordinal: curr_ord,
+      source_span: elem.source_span,
+      content_span: elem.content_span
+    }
+
+    {[candidate | acc], {curr_scene, curr_ord}}
+  end
+
+  defp process_element(
+         {%{type: :action} = elem, _idx},
+         {acc, {curr_scene, curr_ord}},
+         _scenes,
+         _elements,
+         _total
+       ) do
+    text = String.trim(elem.text)
+    action_candidates = extract_action_candidates(text, elem, curr_ord)
+    {Enum.reverse(action_candidates) ++ acc, {curr_scene, curr_ord}}
+  end
+
+  defp process_element(_other, acc_state, _scenes, _elements, _total), do: acc_state
+
+  defp build_printed_candidate(elem, text, payload_text, curr_ord) do
+    %{
+      type: :printed_cue,
+      text: text,
+      payload_text: payload_text,
+      clean_text: clean_marker_text(text),
+      element_id: elem.id,
+      scene_ordinal: curr_ord,
+      source_span: elem.source_span,
+      content_span: elem.content_span
+    }
+  end
+
+  defp next_dialogue_payload(elements, idx, total_elements) when idx + 1 < total_elements do
+    case Enum.at(elements, idx + 1) do
+      %{type: :dialogue, text: t} -> String.trim(t)
+      _ -> nil
+    end
+  end
+
+  defp next_dialogue_payload(_elements, _idx, _total_elements), do: nil
+
   defp printed_cue?(text) do
     upper = String.trim(String.upcase(text))
 
     String.ends_with?(upper, ":") or
-      String.starts_with?(upper, "TITLE") or
-      String.starts_with?(upper, "INSERT") or
-      String.starts_with?(upper, "SUPER:") or
-      String.starts_with?(upper, "CHYRON:") or
-      String.starts_with?(upper, "ON SCREEN") or
-      String.starts_with?(upper, "ON THE ") or
-      String.starts_with?(upper, "ON EVAN'S") or
-      String.contains?(upper, " / ") or
-      String.contains?(upper, "OFFICE:") or
-      String.starts_with?(upper, "COUNT ") or
-      String.contains?(upper, "CHARGE")
+      Enum.any?(@printed_prefixes, &String.starts_with?(upper, &1)) or
+      Enum.any?(@printed_contains, &String.contains?(upper, &1))
   end
 
   defp extract_action_candidates(text, elem, scene_ord) do
@@ -163,20 +201,22 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
       case Regex.run(@insert_regex, trimmed) do
         [_, marker, payload] ->
           clean_payload = String.trim(payload)
-          clean_name = if clean_payload == "", do: String.trim(marker), else: clean_payload
+          clean_name = action_clean_name(clean_payload, marker)
 
-          [%{
-            type: :action_insert,
-            marker: String.trim(marker),
-            text: trimmed,
-            payload_text: clean_payload,
-            clean_text: clean_name,
-            element_id: elem.id,
-            line_index: line_idx,
-            scene_ordinal: scene_ord,
-            source_span: elem.source_span,
-            content_span: elem.content_span
-          }]
+          [
+            %{
+              type: :action_insert,
+              marker: String.trim(marker),
+              text: trimmed,
+              payload_text: clean_payload,
+              clean_text: clean_name,
+              element_id: elem.id,
+              line_index: line_idx,
+              scene_ordinal: scene_ord,
+              source_span: elem.source_span,
+              content_span: elem.content_span
+            }
+          ]
 
         _ ->
           []
@@ -184,9 +224,15 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
     end)
   end
 
+  defp action_clean_name("", marker), do: String.trim(marker)
+  defp action_clean_name(clean_payload, _marker), do: clean_payload
+
   defp clean_marker_text(text) do
     text
-    |> String.replace(~r/^(TITLE\s+CARD|TITLE|INSERT|ON\s+SCREEN|CHYRON|SUPER|ON\s+THE\s+TRANSCRIPT|ON\s+[A-Z0-9\s']+\s+PAGE)[:\s]+/i, "")
+    |> String.replace(
+      ~r/^(TITLE\s+CARD|TITLE|INSERT|ON\s+SCREEN|CHYRON|SUPER|ON\s+THE\s+TRANSCRIPT|ON\s+[A-Z0-9\s']+\s+PAGE)[:\s]+/i,
+      ""
+    )
     |> String.trim_trailing(":")
     |> String.trim()
   end
@@ -220,10 +266,12 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
       raw_upper =~ ~r/OFFICE:\s*$/i ->
         :heading_insert
 
-      upper =~ ~r/(?:POLICE|ORGANIZED\s+CRIME|DEVELOPMENT|COUNSEL|DEPARTMENT|DIVISION|CORP|LLC|INC)\b/i ->
+      upper =~
+          ~r/(?:POLICE|ORGANIZED\s+CRIME|DEVELOPMENT|COUNSEL|DEPARTMENT|DIVISION|CORP|LLC|INC)\b/i ->
         :organization
 
-      upper =~ ~r/(?:TITLE|CHARGE|COUNT|TRANSCRIPT|DOCUMENT|REPORT|PAGE|ORDER|SLIP|PRINTOUT|CONTRACT)\b/i ->
+      upper =~
+          ~r/(?:TITLE|CHARGE|COUNT|TRANSCRIPT|DOCUMENT|REPORT|PAGE|ORDER|SLIP|PRINTOUT|CONTRACT)\b/i ->
         :document_text
 
       true ->

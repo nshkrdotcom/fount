@@ -49,7 +49,8 @@ defmodule Fount.Intelligence.Pipeline.Definition do
         name: Map.get(attrs, :name) || Map.get(attrs, "name", to_string(id)),
         stages: stages,
         services: Map.get(attrs, :services) || Map.get(attrs, "services", %{}),
-        resource_policy: Map.get(attrs, :resource_policy) || Map.get(attrs, "resource_policy", %{}),
+        resource_policy:
+          Map.get(attrs, :resource_policy) || Map.get(attrs, "resource_policy", %{}),
         metadata: Map.get(attrs, :metadata) || Map.get(attrs, "metadata", %{})
       }
 
@@ -74,7 +75,9 @@ defmodule Fount.Intelligence.Pipeline.Definition do
 
   defp parse_stages(stages) when is_list(stages) do
     Enum.reduce_while(stages, {:ok, []}, fn
-      %Stage{} = stage, {:ok, acc} -> {:cont, {:ok, [stage | acc]}}
+      %Stage{} = stage, {:ok, acc} ->
+        {:cont, {:ok, [stage | acc]}}
+
       map, {:ok, acc} when is_map(map) or is_list(map) ->
         case Stage.new(map) do
           {:ok, stage} -> {:cont, {:ok, [stage | acc]}}
@@ -89,6 +92,7 @@ defmodule Fount.Intelligence.Pipeline.Definition do
 
   defp validate_unique_stage_ids(stages) do
     ids = Enum.map(stages, & &1.id)
+
     if length(ids) == length(Enum.uniq(ids)) do
       :ok
     else

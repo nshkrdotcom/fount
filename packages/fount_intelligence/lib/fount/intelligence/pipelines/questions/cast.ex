@@ -19,7 +19,8 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
          "Classify the dramatic function of this screenplay candidate element in its immediate scene context.",
          [
            {"speech", "A character delivering spoken dialogue."},
-           {"printed", "On-screen printed text: sign, insert, letter, title card, or screen display."},
+           {"printed",
+            "On-screen printed text: sign, insert, letter, title card, or screen display."},
            {"direction", "Technical instruction, camera direction, sound cue, or transition."},
            {"ambiguous", "Context is insufficient or contradictory to determine role."}
          ]

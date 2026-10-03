@@ -13,8 +13,22 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
   describe "topological_sort/1" do
     test "correctly sorts linear dependencies" do
       s1 = Stage.new!(id: :a, type: :deterministic, handler: fn _, _, _ -> {:ok, 1} end)
-      s2 = Stage.new!(id: :b, type: :deterministic, handler: fn _, _, _ -> {:ok, 2} end, depends_on: [:a])
-      s3 = Stage.new!(id: :c, type: :deterministic, handler: fn _, _, _ -> {:ok, 3} end, depends_on: [:b])
+
+      s2 =
+        Stage.new!(
+          id: :b,
+          type: :deterministic,
+          handler: fn _, _, _ -> {:ok, 2} end,
+          depends_on: [:a]
+        )
+
+      s3 =
+        Stage.new!(
+          id: :c,
+          type: :deterministic,
+          handler: fn _, _, _ -> {:ok, 3} end,
+          depends_on: [:b]
+        )
 
       assert {:ok, sorted} = Runner.topological_sort([s3, s1, s2])
       assert Enum.map(sorted, & &1.id) == [:a, :b, :c]
@@ -22,9 +36,30 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
 
     test "correctly sorts branching diamond dependencies" do
       s_in = Stage.new!(id: :input, type: :deterministic, handler: fn _, _, _ -> {:ok, :raw} end)
-      s_left = Stage.new!(id: :left, type: :deterministic, handler: fn _, _, _ -> {:ok, :l} end, depends_on: [:input])
-      s_right = Stage.new!(id: :right, type: :deterministic, handler: fn _, _, _ -> {:ok, :r} end, depends_on: [:input])
-      s_out = Stage.new!(id: :join, type: :deterministic, handler: fn _, _, _ -> {:ok, :j} end, depends_on: [:left, :right])
+
+      s_left =
+        Stage.new!(
+          id: :left,
+          type: :deterministic,
+          handler: fn _, _, _ -> {:ok, :l} end,
+          depends_on: [:input]
+        )
+
+      s_right =
+        Stage.new!(
+          id: :right,
+          type: :deterministic,
+          handler: fn _, _, _ -> {:ok, :r} end,
+          depends_on: [:input]
+        )
+
+      s_out =
+        Stage.new!(
+          id: :join,
+          type: :deterministic,
+          handler: fn _, _, _ -> {:ok, :j} end,
+          depends_on: [:left, :right]
+        )
 
       assert {:ok, sorted} = Runner.topological_sort([s_out, s_right, s_left, s_in])
       ids = Enum.map(sorted, & &1.id)
@@ -35,8 +70,21 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
     end
 
     test "detects dependency cycles" do
-      s1 = Stage.new!(id: :a, type: :deterministic, handler: fn _, _, _ -> {:ok, 1} end, depends_on: [:b])
-      s2 = Stage.new!(id: :b, type: :deterministic, handler: fn _, _, _ -> {:ok, 2} end, depends_on: [:a])
+      s1 =
+        Stage.new!(
+          id: :a,
+          type: :deterministic,
+          handler: fn _, _, _ -> {:ok, 1} end,
+          depends_on: [:b]
+        )
+
+      s2 =
+        Stage.new!(
+          id: :b,
+          type: :deterministic,
+          handler: fn _, _, _ -> {:ok, 2} end,
+          depends_on: [:a]
+        )
 
       assert {:error, {:dependency_cycle, cycle}} = Runner.topological_sort([s1, s2])
       assert :a in cycle and :b in cycle
@@ -66,6 +114,7 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
         probabilities: %{speech: 0.94, printed: 0.06},
         id: :role
       }
+
       assert Runner.gate_single_answer(choice_clean, 0.90, 0.70, 0.25) == :act
 
       # High confidence but narrow margin
@@ -75,6 +124,7 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
         probabilities: %{speech: 0.51, printed: 0.40, other: 0.09},
         id: :role
       }
+
       assert Runner.gate_single_answer(choice_narrow, 0.90, 0.70, 0.25) == :review
 
       # Ambiguous sentinel routes to :ambiguous
@@ -84,6 +134,7 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
         probabilities: %{ambiguous: 0.95, speech: 0.05},
         id: :role
       }
+
       assert Runner.gate_single_answer(choice_ambig, 0.90, 0.70, 0.25) == :ambiguous
 
       # Singleton where selected choice is missing from probability map is rejected
@@ -112,6 +163,7 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
       budget = Budget.new(max_cost: 0.30)
       assert {:ok, b1} = Budget.reserve(budget, 0.10)
       assert {:ok, b2} = Budget.reserve(b1, 0.10)
+
       # In raw IEEE 754, 0.1 + 0.1 + 0.1 > 0.3; with normalized precision, exactly 0.3 is accepted!
       assert {:ok, b3} = Budget.reserve(b2, 0.10)
       assert b3.reserved_cost == 0.30
@@ -133,40 +185,44 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
 
   describe "Multi-stage pipeline execution" do
     test "executes deterministic stages and flows artifacts" do
-      s1 = Stage.new!(
-        id: :intake,
-        type: :deterministic,
-        handler: fn _ctx, _inputs, _cfg ->
-          {:ok, %{cues: ["JOHN", "SARAH", "WORK ORDER:"]}}
-        end
-      )
+      s1 =
+        Stage.new!(
+          id: :intake,
+          type: :deterministic,
+          handler: fn _ctx, _inputs, _cfg ->
+            {:ok, %{cues: ["JOHN", "SARAH", "WORK ORDER:"]}}
+          end
+        )
 
-      s2 = Stage.new!(
-        id: :filter,
-        type: :deterministic,
-        depends_on: [:intake],
-        handler: fn _ctx, inputs, _cfg ->
-          cues = inputs[:intake][:cues]
-          filtered = Enum.reject(cues, &String.contains?(&1, ":"))
-          {:ok, %{characters: filtered}}
-        end
-      )
+      s2 =
+        Stage.new!(
+          id: :filter,
+          type: :deterministic,
+          depends_on: [:intake],
+          handler: fn _ctx, inputs, _cfg ->
+            cues = inputs[:intake][:cues]
+            filtered = Enum.reject(cues, &String.contains?(&1, ":"))
+            {:ok, %{characters: filtered}}
+          end
+        )
 
-      s3 = Stage.new!(
-        id: :assemble,
-        type: :assembly,
-        depends_on: [:filter],
-        handler: fn _ctx, inputs, _cfg ->
-          chars = inputs[:filter][:characters]
-          {:ok, %{cast_count: length(chars), names: chars}}
-        end
-      )
+      s3 =
+        Stage.new!(
+          id: :assemble,
+          type: :assembly,
+          depends_on: [:filter],
+          handler: fn _ctx, inputs, _cfg ->
+            chars = inputs[:filter][:characters]
+            {:ok, %{cast_count: length(chars), names: chars}}
+          end
+        )
 
-      defn = Definition.new!(
-        id: :test_pipeline,
-        version: 1,
-        stages: [s1, s2, s3]
-      )
+      defn =
+        Definition.new!(
+          id: :test_pipeline,
+          version: 1,
+          stages: [s1, s2, s3]
+        )
 
       ctx = Context.new()
 
@@ -177,12 +233,13 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
     end
 
     test "halts remote calls safely if budget exhausted and preserves partial results" do
-      stage = Stage.new!(
-        id: :expensive_batch,
-        type: :system_one_pack,
-        config: %{est_cost_per_pack: 0.10},
-        handler: TestPackHandler
-      )
+      stage =
+        Stage.new!(
+          id: :expensive_batch,
+          type: :system_one_pack,
+          config: %{est_cost_per_pack: 0.10},
+          handler: TestPackHandler
+        )
 
       defn = Definition.new!(id: :budget_test, version: 1, stages: [stage])
 
@@ -199,12 +256,13 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
     test "fails validation when validator fails and does NOT retain invalid artifact in context" do
       failing_validator = fn _artifact, _context -> {:error, :schema_mismatch} end
 
-      stage = Stage.new!(
-        id: :validated_stage,
-        type: :deterministic,
-        handler: fn _ctx, _inputs, _cfg -> {:ok, %{bad_data: 123}} end,
-        validators: [failing_validator]
-      )
+      stage =
+        Stage.new!(
+          id: :validated_stage,
+          type: :deterministic,
+          handler: fn _ctx, _inputs, _cfg -> {:ok, %{bad_data: 123}} end,
+          validators: [failing_validator]
+        )
 
       defn = Definition.new!(id: :val_test, version: 1, stages: [stage])
       ctx = Context.new()
@@ -217,17 +275,20 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
     end
 
     test "reports error when validator module does not exist" do
-      stage = Stage.new!(
-        id: :missing_val_stage,
-        type: :deterministic,
-        handler: fn _ctx, _inputs, _cfg -> {:ok, %{data: 1}} end,
-        validators: [NonExistentValidatorModule]
-      )
+      stage =
+        Stage.new!(
+          id: :missing_val_stage,
+          type: :deterministic,
+          handler: fn _ctx, _inputs, _cfg -> {:ok, %{data: 1}} end,
+          validators: [NonExistentValidatorModule]
+        )
 
       defn = Definition.new!(id: :val_missing_test, version: 1, stages: [stage])
       ctx = Context.new()
 
-      assert {:error, {:validation_failed, :missing_val_stage, {:validator_not_found, NonExistentValidatorModule}}, _} =
+      assert {:error,
+              {:validation_failed, :missing_val_stage,
+               {:validator_not_found, NonExistentValidatorModule}}, _} =
                Runner.run(defn, ctx)
     end
 
@@ -236,12 +297,13 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
         raise "Simulated worker crash"
       end
 
-      stage = Stage.new!(
-        id: :crash_pack_stage,
-        type: :system_one_pack,
-        config: %{est_cost_per_pack: 0.001},
-        handler: TestPackHandler
-      )
+      stage =
+        Stage.new!(
+          id: :crash_pack_stage,
+          type: :system_one_pack,
+          config: %{est_cost_per_pack: 0.001},
+          handler: TestPackHandler
+        )
 
       defn = Definition.new!(id: :crash_test, version: 1, stages: [stage])
       ctx = Context.new(services: %{system_one: crashing_client})

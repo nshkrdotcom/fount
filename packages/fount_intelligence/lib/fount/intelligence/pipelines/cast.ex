@@ -11,6 +11,8 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
   alias Fount.Intelligence.Pipeline.{Definition, Stage}
   alias Fount.Intelligence.Pipelines.Questions
+  alias Fount.Screenplay
+  alias Fount.Semantics.SourceInventory
 
   @doc "Builds the Cast pipeline definition."
   @spec definition(keyword()) :: Definition.t()
@@ -76,8 +78,8 @@ defmodule Fount.Intelligence.Pipelines.Cast do
       end
 
     doc = Fount.parse!(source_text)
-    screenplay = Fount.Screenplay.from_document(doc, cast_resolution: :manual)
-    inventory = Fount.Semantics.SourceInventory.build(screenplay)
+    screenplay = Screenplay.from_document(doc, cast_resolution: :manual)
+    inventory = SourceInventory.build(screenplay)
 
     candidates =
       inventory.character_cues
@@ -93,7 +95,8 @@ defmodule Fount.Intelligence.Pipelines.Cast do
           source_span: cue.source_span,
           evidence: cue.evidence,
           context: cue.context,
-          flagged_non_character?: String.contains?(cue.literal, ":") or byte_size(cue.literal) > 35
+          flagged_non_character?:
+            String.contains?(cue.literal, ":") or byte_size(cue.literal) > 35
         }
       end)
 
@@ -193,105 +196,26 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     resolve = inputs[:resolve_candidates] || %{}
 
     decisions_map = Map.get(classify, :decisions, %{})
-    resolved_list = Map.get(resolve, :resolved, [])
-    unresolvable_list = Map.get(resolve, :unresolvable, [])
+    resolved_by_id = index_resolved_overrides(Map.get(resolve, :resolved, []))
+    unresolvable_ids = collect_unresolvable_ids(Map.get(resolve, :unresolvable, []))
 
-    # Index resolved overrides by candidate item ID
-    resolved_by_id =
-      resolved_list
-      |> Enum.map(fn %{item: item, output: output} ->
-        id = if is_map(item), do: Map.get(item, :id) || Map.get(item, "id"), else: nil
-        {id, output}
-      end)
-      |> Enum.reject(fn {id, _} -> is_nil(id) end)
-      |> Map.new()
-
-    unresolvable_ids =
-      unresolvable_list
-      |> Enum.map(fn
-        %{item: item} -> if is_map(item), do: Map.get(item, :id) || Map.get(item, "id"), else: nil
-        item -> if is_map(item), do: Map.get(item, :id) || Map.get(item, "id"), else: nil
-      end)
-      |> Enum.reject(&is_nil/1)
-      |> MapSet.new()
-
-    # Determine disposition for each candidate
     candidate_decisions =
-      Enum.map(all_candidates, fn candidate ->
+      Map.new(all_candidates, fn candidate ->
         disposition = resolve_candidate_disposition(candidate, decisions_map, resolved_by_id)
-        {candidate.id, %{candidate: candidate, disposition: disposition}}
+        {candidate.id, disposition}
       end)
-      |> Map.new()
 
-    # Partition into speakers vs printed text
     {character_cues, printed_cues} =
       Enum.split_with(all_candidates, fn c ->
-        decision = Map.get(candidate_decisions, c.id)
-        decision == nil or decision.disposition == :speaker
+        Map.get(candidate_decisions, c.id) != :printed_text
       end)
 
-    # Build canonical character entities with collision-resistant IDs
-    canonical_characters =
-      character_cues
-      |> Enum.group_by(& &1.text)
-      |> Enum.map(fn {name, occurrences} ->
-        entity_id = "entity:character:" <> Fount.ID.hash(name)
-        first_occ = hd(occurrences)
+    canonical_characters = build_canonical_characters(character_cues)
+    occurrences = build_speaker_occurrences(character_cues, canonical_characters)
+    printed_documents = build_printed_documents(printed_cues)
 
-        occ_ids =
-          Enum.map(occurrences, fn occ ->
-            "#{entity_id}:occ:#{occ.id}"
-          end)
-
-        %{
-          entity_id: entity_id,
-          display_name: name,
-          occurrence_count: length(occurrences),
-          occurrence_ids: occ_ids,
-          evidence: first_occ.evidence,
-          aliases: []
-        }
-      end)
-      |> Enum.sort_by(& &1.occurrence_count, :desc)
-
-    # Index entity_id by character name for occurrence linking
-    entity_id_by_name = Map.new(canonical_characters, &{&1.display_name, &1.entity_id})
-
-    # Build speaker occurrences linked to canonical entity IDs
-    occurrences =
-      Enum.map(character_cues, fn c ->
-        entity_id = Map.get(entity_id_by_name, c.text)
-
-        %{
-          occurrence_id: "#{entity_id}:occ:#{c.id}",
-          entity_id: entity_id,
-          element_id: c.id,
-          character_name: c.text,
-          role: :speaker,
-          scene_id: c.scene_id,
-          scene_ordinal: c.scene_ordinal,
-          evidence: c.evidence,
-          extension: c.extension,
-          dual: c.dual
-        }
-      end)
-
-    printed_documents =
-      Enum.map(printed_cues, fn c ->
-        doc_entity_id = "entity:document:" <> Fount.ID.hash(c.text)
-
-        %{
-          entity_id: doc_entity_id,
-          element_id: c.id,
-          text: c.text,
-          role: :printed_text,
-          scene_id: c.scene_id,
-          scene_ordinal: c.scene_ordinal,
-          evidence: c.evidence
-        }
-      end)
-
-    coverage_complete = MapSet.size(unresolvable_ids) == 0 and Map.get(classify, :partial_reason) == nil
+    coverage_complete =
+      MapSet.size(unresolvable_ids) == 0 and Map.get(classify, :partial_reason) == nil
 
     result = %{
       characters: canonical_characters,
@@ -310,34 +234,96 @@ defmodule Fount.Intelligence.Pipelines.Cast do
     {:ok, result}
   end
 
+  defp index_resolved_overrides(resolved_list) do
+    resolved_list
+    |> Enum.map(fn %{item: item, output: output} ->
+      id = if is_map(item), do: Map.get(item, :id) || Map.get(item, "id"), else: nil
+      {id, output}
+    end)
+    |> Enum.reject(fn {id, _} -> is_nil(id) end)
+    |> Map.new()
+  end
+
+  defp collect_unresolvable_ids(unresolvable_list) do
+    unresolvable_list
+    |> Enum.map(fn
+      %{item: item} -> if is_map(item), do: Map.get(item, :id) || Map.get(item, "id"), else: nil
+      item -> if is_map(item), do: Map.get(item, :id) || Map.get(item, "id"), else: nil
+    end)
+    |> Enum.reject(&is_nil/1)
+    |> MapSet.new()
+  end
+
+  defp build_canonical_characters(character_cues) do
+    character_cues
+    |> Enum.group_by(& &1.text)
+    |> Enum.map(fn {name, occurrences} ->
+      entity_id = "entity:character:" <> Fount.ID.hash(name)
+      first_occ = hd(occurrences)
+      occ_ids = Enum.map(occurrences, &"#{entity_id}:occ:#{&1.id}")
+
+      %{
+        entity_id: entity_id,
+        display_name: name,
+        occurrence_count: length(occurrences),
+        occurrence_ids: occ_ids,
+        evidence: first_occ.evidence,
+        aliases: []
+      }
+    end)
+    |> Enum.sort_by(& &1.occurrence_count, :desc)
+  end
+
+  defp build_speaker_occurrences(character_cues, canonical_characters) do
+    entity_id_by_name = Map.new(canonical_characters, &{&1.display_name, &1.entity_id})
+
+    Enum.map(character_cues, fn c ->
+      entity_id = Map.get(entity_id_by_name, c.text)
+
+      %{
+        occurrence_id: "#{entity_id}:occ:#{c.id}",
+        entity_id: entity_id,
+        element_id: c.id,
+        character_name: c.text,
+        role: :speaker,
+        scene_id: c.scene_id,
+        scene_ordinal: c.scene_ordinal,
+        evidence: c.evidence,
+        extension: c.extension,
+        dual: c.dual
+      }
+    end)
+  end
+
+  defp build_printed_documents(printed_cues) do
+    Enum.map(printed_cues, fn c ->
+      doc_entity_id = "entity:document:" <> Fount.ID.hash(c.text)
+
+      %{
+        entity_id: doc_entity_id,
+        element_id: c.id,
+        text: c.text,
+        role: :printed_text,
+        scene_id: c.scene_id,
+        scene_ordinal: c.scene_ordinal,
+        evidence: c.evidence
+      }
+    end)
+  end
+
   defp resolve_candidate_disposition(candidate, decisions_map, resolved_by_id) do
-    # 1. Targeted inference override wins if available
     cond do
       Map.has_key?(resolved_by_id, candidate.id) ->
-        case Map.get(resolved_by_id, candidate.id) do
-          %{"role" => "printed"} -> :printed_text
-          %{"role" => "direction"} -> :printed_text
-          "printed" -> :printed_text
-          _ -> :speaker
-        end
+        disposition_from_override(Map.get(resolved_by_id, candidate.id))
 
-      # 2. System One decision
       Map.has_key?(decisions_map, candidate.id) ->
         candidate_decisions = Map.get(decisions_map, candidate.id, %{})
-        role_decision = Map.get(candidate_decisions, "role") || Map.get(candidate_decisions, :role)
 
-        case role_decision do
-          %{answer: %{choice: choice}} when choice in [:printed, "printed", :direction, "direction"] ->
-            :printed_text
+        role_decision =
+          Map.get(candidate_decisions, "role") || Map.get(candidate_decisions, :role)
 
-          %{answer: %{choice: choice}} when choice in [:speech, "speech"] ->
-            :speaker
+        disposition_from_decision(role_decision, candidate.flagged_non_character?)
 
-          _ ->
-            if candidate.flagged_non_character?, do: :printed_text, else: :speaker
-        end
-
-      # 3. Fallback to syntax heuristics
       candidate.flagged_non_character? ->
         :printed_text
 
@@ -345,4 +331,19 @@ defmodule Fount.Intelligence.Pipelines.Cast do
         :speaker
     end
   end
+
+  defp disposition_from_override(%{"role" => role}) when role in ["printed", "direction"],
+    do: :printed_text
+
+  defp disposition_from_override("printed"), do: :printed_text
+  defp disposition_from_override(_), do: :speaker
+
+  defp disposition_from_decision(%{answer: %{choice: c}}, _)
+       when c in [:printed, "printed", :direction, "direction"], do: :printed_text
+
+  defp disposition_from_decision(%{answer: %{choice: c}}, _) when c in [:speech, "speech"],
+    do: :speaker
+
+  defp disposition_from_decision(_, true), do: :printed_text
+  defp disposition_from_decision(_, false), do: :speaker
 end

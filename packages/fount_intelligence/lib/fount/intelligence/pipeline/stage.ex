@@ -44,25 +44,26 @@ defmodule Fount.Intelligence.Pipeline.Stage do
   @spec new(keyword() | map()) :: {:ok, t()} | {:error, term()}
   def new(attrs) when is_list(attrs) or is_map(attrs) do
     attrs = Map.new(attrs)
-
     id = Map.get(attrs, :id) || Map.get(attrs, "id")
     type = Map.get(attrs, :type) || Map.get(attrs, "type")
 
     with :ok <- validate_id(id),
          {:ok, type_atom} <- validate_type(type) do
-      stage = %__MODULE__{
-        id: id,
-        type: type_atom,
-        handler: Map.get(attrs, :handler) || Map.get(attrs, "handler"),
-        depends_on: normalize_deps(Map.get(attrs, :depends_on) || Map.get(attrs, "depends_on", [])),
-        config: Map.get(attrs, :config) || Map.get(attrs, "config", %{}),
-        routing: Map.get(attrs, :routing) || Map.get(attrs, "routing", %{}),
-        validators: Map.get(attrs, :validators) || Map.get(attrs, "validators", []),
-        metadata: Map.get(attrs, :metadata) || Map.get(attrs, "metadata", %{})
-      }
-
-      {:ok, stage}
+      {:ok, build_struct(id, type_atom, attrs)}
     end
+  end
+
+  defp build_struct(id, type_atom, attrs) do
+    %__MODULE__{
+      id: id,
+      type: type_atom,
+      handler: Map.get(attrs, :handler) || Map.get(attrs, "handler"),
+      depends_on: normalize_deps(Map.get(attrs, :depends_on) || Map.get(attrs, "depends_on", [])),
+      config: Map.get(attrs, :config) || Map.get(attrs, "config", %{}),
+      routing: Map.get(attrs, :routing) || Map.get(attrs, "routing", %{}),
+      validators: Map.get(attrs, :validators) || Map.get(attrs, "validators", []),
+      metadata: Map.get(attrs, :metadata) || Map.get(attrs, "metadata", %{})
+    }
   end
 
   @doc "Builds a stage struct or raises on invalid attributes."
@@ -80,12 +81,10 @@ defmodule Fount.Intelligence.Pipeline.Stage do
   defp validate_type(type) when type in @valid_types, do: {:ok, type}
 
   defp validate_type(type) when is_binary(type) do
-    try do
-      atom = String.to_existing_atom(type)
-      if atom in @valid_types, do: {:ok, atom}, else: {:error, {:unsupported_stage_type, type}}
-    rescue
-      ArgumentError -> {:error, {:unsupported_stage_type, type}}
-    end
+    atom = String.to_existing_atom(type)
+    if atom in @valid_types, do: {:ok, atom}, else: {:error, {:unsupported_stage_type, type}}
+  rescue
+    ArgumentError -> {:error, {:unsupported_stage_type, type}}
   end
 
   defp validate_type(type), do: {:error, {:unsupported_stage_type, type}}

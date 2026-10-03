@@ -119,8 +119,10 @@ defmodule Fount.Intelligence.Pipelines.Locations do
   end
 
   defp normalize_context(nil), do: "UNKNOWN"
+
   defp normalize_context(ctx) when is_binary(ctx) do
     clean = ctx |> String.trim() |> String.replace(".", "") |> String.upcase()
+
     cond do
       clean in ["INT/EXT", "EXT/INT", "IE", "I/E"] -> "INT/EXT"
       String.starts_with?(clean, "INT") -> "INT"
@@ -130,6 +132,7 @@ defmodule Fount.Intelligence.Pipelines.Locations do
   end
 
   defp format_modifiers([]), do: nil
+
   defp format_modifiers(modifiers) when is_list(modifiers) do
     Enum.join(modifiers, ", ")
   end
@@ -182,7 +185,8 @@ defmodule Fount.Intelligence.Pipelines.Locations do
           sub_locations: sub_locations,
           times_of_day: times,
           scene_count: length(heading_group),
-          scene_ordinals: Enum.map(heading_group, & &1.scene_ordinal) |> Enum.reject(&is_nil/1) |> Enum.sort(),
+          scene_ordinals:
+            Enum.map(heading_group, & &1.scene_ordinal) |> Enum.reject(&is_nil/1) |> Enum.sort(),
           heading_element_ids: heading_element_ids,
           sample_element_id: hd(heading_group).element_id
         }
@@ -205,7 +209,9 @@ defmodule Fount.Intelligence.Pipelines.Locations do
 
     linked_headings =
       Enum.map(headings, fn h ->
-        key = if h.primary_place, do: h.primary_place |> String.trim() |> String.upcase(), else: ""
+        key =
+          if h.primary_place, do: h.primary_place |> String.trim() |> String.upcase(), else: ""
+
         place_id = Map.get(location_map, key)
 
         h

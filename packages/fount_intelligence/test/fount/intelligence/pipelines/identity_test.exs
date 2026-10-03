@@ -41,6 +41,7 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       cast_data = %{characters: [char_a, char_b], occurrences: occurrences}
 
       defn = Identity.definition()
+
       ctx =
         Context.new()
         |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
@@ -54,13 +55,28 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
     end
 
     test "numbered characters with different digits are never merged" do
-      char1 = %{entity_id: "e1", display_name: "GUARD #1", occurrence_count: 2, occurrence_ids: [], evidence: %{}}
-      char2 = %{entity_id: "e2", display_name: "GUARD #2", occurrence_count: 2, occurrence_ids: [], evidence: %{}}
+      char1 = %{
+        entity_id: "e1",
+        display_name: "GUARD #1",
+        occurrence_count: 2,
+        occurrence_ids: [],
+        evidence: %{}
+      }
+
+      char2 = %{
+        entity_id: "e2",
+        display_name: "GUARD #2",
+        occurrence_count: 2,
+        occurrence_ids: [],
+        evidence: %{}
+      }
 
       cast_data = %{characters: [char1, char2], occurrences: []}
 
       defn = Identity.definition()
-      ctx = Context.new() |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
+
+      ctx =
+        Context.new() |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
 
       assert {:ok, final_ctx} = Runner.run(defn, ctx)
       result = final_ctx.artifacts[:assemble_identities].data
@@ -71,14 +87,36 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
 
     test "cannot-link constraint blocks bridge merge between GUARD #1 and GUARD #2 via GUARD" do
       # GUARD #1 (2 turns), GUARD (5 turns), GUARD #2 (1 turn)
-      g1 = %{entity_id: "e1", display_name: "GUARD #1", occurrence_count: 2, occurrence_ids: ["g1_1", "g1_2"], evidence: %{}}
-      g = %{entity_id: "eg", display_name: "GUARD", occurrence_count: 5, occurrence_ids: ["g_1", "g_2"], evidence: %{}}
-      g2 = %{entity_id: "e2", display_name: "GUARD #2", occurrence_count: 1, occurrence_ids: ["g2_1"], evidence: %{}}
+      g1 = %{
+        entity_id: "e1",
+        display_name: "GUARD #1",
+        occurrence_count: 2,
+        occurrence_ids: ["g1_1", "g1_2"],
+        evidence: %{}
+      }
+
+      g = %{
+        entity_id: "eg",
+        display_name: "GUARD",
+        occurrence_count: 5,
+        occurrence_ids: ["g_1", "g_2"],
+        evidence: %{}
+      }
+
+      g2 = %{
+        entity_id: "e2",
+        display_name: "GUARD #2",
+        occurrence_count: 1,
+        occurrence_ids: ["g2_1"],
+        evidence: %{}
+      }
 
       cast_data = %{characters: [g1, g, g2], occurrences: []}
 
       defn = Identity.definition()
-      ctx = Context.new() |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
+
+      ctx =
+        Context.new() |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
 
       assert {:ok, final_ctx} = Runner.run(defn, ctx)
       result = final_ctx.artifacts[:assemble_identities].data
@@ -87,18 +125,33 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
       # One may merge with GUARD, but the other cannot!
       for char <- result.canonical_characters do
         all_names = [char.display_name | char.aliases]
-        refute ("GUARD #1" in all_names and "GUARD #2" in all_names)
+        refute "GUARD #1" in all_names and "GUARD #2" in all_names
       end
     end
 
     test "temporal endpoint ordering handles OLD LOGAN and LOGAN correctly" do
-      old_l = %{entity_id: "e_old", display_name: "OLD LOGAN", occurrence_count: 3, occurrence_ids: ["o1"], evidence: %{}}
-      logan = %{entity_id: "e_logan", display_name: "LOGAN", occurrence_count: 10, occurrence_ids: ["l1"], evidence: %{}}
+      old_l = %{
+        entity_id: "e_old",
+        display_name: "OLD LOGAN",
+        occurrence_count: 3,
+        occurrence_ids: ["o1"],
+        evidence: %{}
+      }
+
+      logan = %{
+        entity_id: "e_logan",
+        display_name: "LOGAN",
+        occurrence_count: 10,
+        occurrence_ids: ["l1"],
+        evidence: %{}
+      }
 
       cast_data = %{characters: [old_l, logan], occurrences: []}
 
       defn = Identity.definition()
-      ctx = Context.new() |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
+
+      ctx =
+        Context.new() |> Context.put_artifact(Artifact.new(:assemble_cast, "cast_v1", cast_data))
 
       assert {:ok, final_ctx} = Runner.run(defn, ctx)
       result = final_ctx.artifacts[:assemble_identities].data

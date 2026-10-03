@@ -17,8 +17,12 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
       # Verify stage ordering
       assert hd(ids) in [:extract_candidates, :extract_headings, :extract_non_characters]
       assert List.last(ids) == :assemble_master_import
-      assert Enum.find_index(ids, &(&1 == :assemble_cast)) < Enum.find_index(ids, &(&1 == :generate_pairs))
-      assert Enum.find_index(ids, &(&1 == :assemble_identities)) < Enum.find_index(ids, &(&1 == :assemble_master_import))
+
+      assert Enum.find_index(ids, &(&1 == :assemble_cast)) <
+               Enum.find_index(ids, &(&1 == :generate_pairs))
+
+      assert Enum.find_index(ids, &(&1 == :assemble_identities)) <
+               Enum.find_index(ids, &(&1 == :assemble_master_import))
     end
   end
 

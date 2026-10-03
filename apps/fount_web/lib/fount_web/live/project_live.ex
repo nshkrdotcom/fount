@@ -334,7 +334,7 @@ defmodule FountWeb.ProjectLive do
             {if @projects == [], do: "Bring your pages.", else: "What are you working on?"}
           </h1>
           <p>
-            Import a screenplay, start with a blank page, or read a short example. None of these actions starts AI work.
+            Import a screenplay with optional cast and location assessment, start with a blank page, or read a short example.
           </p>
           <a :if={@resume_path} class="resume-link" href={@resume_path}>Continue where I left off</a>
         </div>
@@ -344,6 +344,7 @@ defmodule FountWeb.ProjectLive do
             <h2 id="import-title">Import screenplay</h2>
             <p>Fountain or Final Draft .fdx, up to 1 MiB.</p>
             <form
+              id="screenplay-import"
               phx-submit="preview_import"
               phx-change="validate_import"
               phx-drop-target={@uploads.screenplay.ref}
@@ -417,7 +418,7 @@ defmodule FountWeb.ProjectLive do
                 type="checkbox"
                 name="project[assess_source]"
                 value="true"
-                checked={Map.get(@preferences, "semantic_assessment_default", false) == true}
+                checked={Map.get(@preferences, "semantic_assessment_default", true) == true}
               /> Assess cast &amp; locations after import
             </label>
             <label :if={@assessment_service["configured"]} class="scope-note">

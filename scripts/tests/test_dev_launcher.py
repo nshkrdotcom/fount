@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -20,6 +21,9 @@ class DevLauncherTests(unittest.TestCase):
             (self.repo / part).mkdir(parents=True)
         if SCRIPT.exists():
             shutil.copy2(SCRIPT, self.repo / 'scripts/dev.sh')
+        helper = SCRIPT.with_name('dev_port.py')
+        if helper.exists():
+            shutil.copy2(helper, self.repo / 'scripts/dev_port.py')
         sdk = self.root / 'system_one_sdk/packages/system_one_sdk'
         sdk.mkdir(parents=True)
         (sdk / 'mix.exs').write_text('# SDK fixture')
@@ -40,8 +44,8 @@ if sys.argv[1:3]==['run','--no-start']:
             p = bindir / tool
             p.write_text(stub)
             p.chmod(0o755)
-        self.env = {**os.environ, 'PATH': str(bindir)+os.pathsep+os.environ['PATH'], 'DEV_TEST_LOG': str(self.log), 'MIX_ENV': 'prod', 'FOUNT_PACKAGE_BUILD': '1', 'FOUNT_OBSERVE_MODE': 'system_one'}
-        for key in ('FOUNT_SYSTEM_ONE_SDK_PATH', 'FOUNT_DATABASE_URL', 'PORT', 'FOUNT_SEMANTIC_ASSESSMENT_MODE', 'FOUNT_CODEX_AUTH_ASSERTED', 'CODEX_PATH'):
+        self.env = {**os.environ, 'PATH': str(bindir)+os.pathsep+os.environ['PATH'], 'DEV_TEST_LOG': str(self.log), 'MIX_ENV': 'prod', 'FOUNT_PACKAGE_BUILD': '1', 'FOUNT_OBSERVE_MODE': 'sandbox', 'FOUNT_SEMANTIC_ASSESSMENT_MODE': 'disabled', 'SYSTEM_ONE_API_KEY': 'launcher-test-key'}
+        for key in ('FOUNT_SYSTEM_ONE_SDK_PATH', 'FOUNT_DATABASE_URL', 'PORT', 'FOUNT_CODEX_AUTH_ASSERTED', 'CODEX_PATH'):
             self.env.pop(key, None)
 
     def run_script(self, *args):
@@ -131,6 +135,7 @@ if sys.argv[1:3]==['run','--no-start']:
         self.assertTrue(all(x['database']=='ecto://localhost/cli_dev' for x in self.records()))
 
     def test_explicit_semantic_mode_checks_login_and_enables_controls_without_inference(self):
+        self.env['FOUNT_OBSERVE_MODE'] = 'system_one'
         p = self.run_script('start', '--semantic-assessment', 'codex')
         self.assertEqual(p.returncode, 0, p.stderr)
         r = self.records()
@@ -141,7 +146,40 @@ if sys.argv[1:3]==['run','--no-start']:
 
     def test_semantic_mode_fails_actionably_without_login(self):
         self.env['DEV_TEST_AUTH_FAIL'] = '1'
+        self.env['FOUNT_OBSERVE_MODE'] = 'system_one'
         p = self.run_script('start', '--semantic-assessment', 'codex')
         self.assertNotEqual(p.returncode, 0)
         self.assertIn('codex login', p.stderr)
         self.assertEqual(len(self.records()), 1)
+
+    def test_default_start_enables_real_assessment(self):
+        self.env.pop('FOUNT_SEMANTIC_ASSESSMENT_MODE')
+        self.env.pop('FOUNT_OBSERVE_MODE')
+        p = self.run_script('start')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        r = self.records()
+        self.assertEqual((r[0]['tool'], r[0]['args']), ('codex', ['login', 'status']))
+        self.assertEqual(r[-1]['semantic'], 'codex')
+        self.assertEqual(r[-1]['observe'], 'system_one')
+        self.assertEqual(r[-1]['auth'], 'true')
+
+    def test_busy_port_moves_to_next_available_port_without_stopping_listener(self):
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        p = self.run_script('start', '--port', str(port))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        selected = int(self.records()[-1]['port'])
+        self.assertGreater(selected, port)
+        self.assertIn(f'http://127.0.0.1:{selected}/login', p.stdout)
+        self.assertEqual(listener.getsockname()[1], port)
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', selected))
+
+    def test_real_assessment_rejects_sandbox_before_setup(self):
+        p = self.run_script('up', '--semantic-assessment', 'codex')
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('system_one', p.stderr)
+        self.assertFalse(self.log.exists())

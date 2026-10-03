@@ -32,6 +32,12 @@ mix blitz.workspace dialyzer
 
 These are implementation checks, not independent model accuracy or full product acceptance. The private-script benchmarks are offline mechanics checks and explicitly partial. No live screenplay model calls, database reset, server restart or remote push occurred in this continuation.
 
+## Development launch correction
+
+The normal `scripts/dev.sh` launch now uses System One (`SYSTEM_ONE_MODEL` defaults to `jev-latest`) and locally authenticated Codex assessment. It checks authentication and required credentials before setup instead of forcing Sandbox while claiming Codex is enabled. Import preview selects assessment by default and honors a saved opt-out. Explicit offline mode remains `FOUNT_OBSERVE_MODE=sandbox ./scripts/dev.sh --semantic-assessment disabled`; bare Mix/test defaults are unchanged.
+
+The launcher probes actual loopback socket availability, advances to the next available port, checks again after compilation, and prints the selected URL. It never kills a listener automatically. The stale Fount listener on port 4000 (PID 606133, started October 2) was explicitly stopped at the owner’s request. Verification: 16 launcher checks (including a real occupied socket), all 75 host tests (including actual upload preview and persisted opt-out), formatting, shell syntax and diff checks passed. The corrected real-provider development launch served `/login` with HTTP 200; that smoke server was then stopped, leaving port 4000 free. No live screenplay assessment was dispatched.
+
 ## Next work
 
 Resume remediation Phase 6 with independent source-judged multi-scene evaluation outside the private benchmark: unfamiliar roles, unrelated same-name people, aliases, temporal portrayals, remote speech, prose characters, printed entities, exact spans, presence, false merges, precision/recall and coverage. Carry forward the recovery report's unverified cross-phase concerns about PrintedText span fallback/label grouping, runner limit enforcement and inventory membership accounting; do not silently credit them as closed.

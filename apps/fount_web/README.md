@@ -4,7 +4,7 @@
 
 ## UX01 project experience
 
-The current host is project-first. `/` and `/new` are the screenplay desk; project routes live under `/p/:key`. Importing pages, starting blank, opening the provider-free LAST RETURN example, reading the current screenplay and editing a working draft do **not** create a Run. A durable Run is created only when the writer explicitly starts creative work from **Work on it**.
+The current host is project-first. `/` and `/new` are the screenplay desk; project routes live under `/p/:key`. Importing pages starts a durable source assessment by default when the assessment service is configured. The import preview lets the writer opt out and remembers a saved preference. Starting blank, opening the provider-free LAST RETURN example, reading and manually editing pages do not create a Run. Creative work still starts from **Work on it**.
 
 The project shell uses owner-scoped human project keys for navigation and keeps exact screenplay/revision/candidate identities internal. Current, working and proposed pages remain distinct. Saving working or proposed pages never advances the accepted screenplay; exact candidate acceptance remains a separate Core-authorized action. Contextual Help, optional About/Script facts and named source labels are host presentation concerns rather than new package schemas.
 
@@ -12,7 +12,7 @@ UX01 replaces the previous `/projects/...` and `/runs/...` browser route model d
 
 ## Analysis service configuration
 
-Every normal worker is constructed with the host-owned Observe service. Development/test defaults to credential-free `Fount.Observe.Sandbox` fixtures alongside the scripted Inference adapter. Production defaults to `FOUNT_OBSERVE_MODE=system_one` and builds the provider only through `Fount.Observe.provider/1`; FountWeb never constructs or imports native `SystemOneSDK` clients/types.
+Every normal worker is constructed with the host-owned Observe service. Bare Mix development/test defaults to credential-free `Fount.Observe.Sandbox` fixtures alongside the scripted Inference adapter. Production defaults to `FOUNT_OBSERVE_MODE=system_one` and builds the provider only through `Fount.Observe.provider/1`; FountWeb never constructs or imports native `SystemOneSDK` clients/types.
 
 Production System One configuration is explicit:
 
@@ -26,9 +26,9 @@ SYSTEM_ONE_BASE_URL=<optional typesafe override; required for endpoint>
 
 Invalid/missing required configuration fails during runtime configuration or worker construction without printing values. `FOUNT_OBSERVE_MODE=compatibility` is the only production no-Observe lane; it is opt-in, visibly labeled, and records semantic analysis as `not_run` rather than success. `sandbox` is refused in production. Provider handles/credentials remain process-local and are never part of Run plans, steps, progress, Core rows or host mapping rows.
 
-## Local deterministic launch
+## Local development launch
 
-The default development configuration is a credential-free deterministic demo. The default token (`fount-demo-owner-token`) is intentionally non-secret and safe only for loopback development. A deployed host must set `FOUNT_OWNER_ID`, `FOUNT_OWNER_TOKEN`, `FOUNT_DATABASE_URL`, `FOUNT_ARTIFACT_ROOT`, `SECRET_KEY_BASE`, and `PHX_HOST`.
+The development launcher defaults to real System One analysis and locally authenticated Codex source assessment. Set `SYSTEM_ONE_API_KEY` and run `codex login` first. `SYSTEM_ONE_MODEL` defaults to `jev-latest`; an explicit model setting takes precedence. Import assessment is checked by default, while saved opt-outs remain respected. Tests and bare Mix development keep their deterministic configuration. The default token (`fount-demo-owner-token`) is intentionally non-secret and safe only for loopback development. A deployed host must set `FOUNT_OWNER_ID`, `FOUNT_OWNER_TOKEN`, `FOUNT_DATABASE_URL`, `FOUNT_ARTIFACT_ROOT`, `SECRET_KEY_BASE`, and `PHX_HOST`.
 
 Run from the repository root:
 
@@ -38,9 +38,11 @@ Run from the repository root:
 ./scripts/dev.sh --help   # commands and options
 ```
 
-`./scripts/dev.sh` (or `up`) combines setup and start. No environment exports are required. The launcher uses `system_one_sdk ~> 0.6.0` from Hex, selects development mode and deterministic Sandbox providers, and scopes its settings to child processes. For local SDK development, use `--sdk-path /path/to/package`. Use `--port 4050` or `--database-url 'ecto://user:password@localhost/fount_dev'` when your local connection differs. PostgreSQL must already be running; setup creates a missing database and migrates it without dropping/resetting it.
+`./scripts/dev.sh` (or `up`) combines setup and start. The API key must be available in the environment; the launcher checks prerequisites before setup. The launcher uses `system_one_sdk ~> 0.6.0` from Hex, selects development mode and real assessment providers, and scopes its settings to child processes. For local SDK development, use `--sdk-path /path/to/package`. Use `--port 4050` or `--database-url 'ecto://user:password@localhost/fount_dev'` when your local connection differs. PostgreSQL must already be running; setup creates a missing database and migrates it without dropping/resetting it.
 
-Open `http://127.0.0.1:4000/login` with the local demo token `fount-demo-owner-token`. `setup` leaves the server stopped; `start` never daemonizes it. Development setup installs the pinned Workshop PDF renderer dependency through npm, but does not install system PDF utilities.
+The launcher chooses the first available loopback port at or above `4000` (or `--port`), checks again after compilation, and prints the actual login URL. It never stops an existing listener automatically. Open the printed URL with the local demo token `fount-demo-owner-token`. `setup` leaves the server stopped; `start` never daemonizes it. Development setup installs the pinned Workshop PDF renderer dependency through npm, but does not install system PDF utilities.
+
+For an offline demo, explicitly run `FOUNT_OBSERVE_MODE=sandbox ./scripts/dev.sh --semantic-assessment disabled`. Port selection requires Python 3.
 
 SystemOneSDK 0.6.0 and its contracts dependency are published on Hex. Both the launcher and bare Mix commands resolve the published SDK by default; an explicit `--sdk-path` or `FOUNT_SYSTEM_ONE_SDK_PATH` selects a local checkout. Dependency selection belongs to build configuration in Observe's `mix.exs`. All host runtime environment reads are centralized in `config/runtime.exs`; `dev.exs` and `test.exs` contain static defaults. Application modules receive configuration/services rather than reading or mutating the process environment.
 
@@ -50,7 +52,7 @@ The Hex and browser dependency locks were resolved during Phase 06 runtime QC an
 
 The signed session contains only the configured owner id after a constant-time token check. Request parameters never construct `FountRun.ActorContext` or a principal. Every Run route is first resolved through `fount_web_runs`/`fount_web_projects` for the authenticated owner; the host then builds the trusted context server-side.
 
-- `/` and `/new` — arrival desk, Fountain/FDX import, blank writing and LAST RETURN; these actions create no task.
+- `/` and `/new` — arrival desk, Fountain/FDX import with default source assessment, blank writing and LAST RETURN; blank/example actions create no task.
 - `/p/:key` and `/p/:key/write` — owner-bound current/working pages and manual authoring.
 - `/p/:key/work`, `/changes`, `/notes`, and the named More destinations — project workspace navigation.
 - `/p/:key/activity/:task_key/setup` and `/decisions` — existing durable task settings and exact decisions.

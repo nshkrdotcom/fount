@@ -2,7 +2,7 @@ defmodule Fount.Intelligence.Pipelines.IdentityTest do
   use ExUnit.Case, async: true
 
   alias Fount.Intelligence.Pipeline.{Artifact, Context, ResourceLimits, Runner}
-  alias Fount.Intelligence.Pipelines.{Cast, Identity}
+  alias Fount.Intelligence.Pipelines.Identity
 
   describe "definition/1" do
     test "constructs valid 3-stage identity pipeline" do

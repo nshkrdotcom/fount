@@ -5,6 +5,54 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
   alias Fount.Intelligence.Pipeline.{Artifact, Context, Runner}
   alias Fount.Intelligence.Pipelines.ScreenplayImport
 
+  test "uncertain printed material survives public canonical validation as partial coverage" do
+    source = "INT. OFFICE - DAY\n\n!INSERT: MYSTERY OBJECT\nAUTHORIZED STAFF ONLY\n"
+
+    observe = fn state, _questions ->
+      if Map.has_key?(state, :candidates) do
+        {:ok,
+         %{
+           candidate_decisions:
+             Map.new(state.candidates, fn candidate ->
+               {candidate.id,
+                %{
+                  "role" => %{
+                    choice: :direction,
+                    confidence: 0.99,
+                    probabilities: %{direction: 0.99}
+                  },
+                  "physical" => %{noul: 0.01},
+                  "delivery" => %{
+                    choice: :unknown,
+                    confidence: 0.99,
+                    probabilities: %{unknown: 0.99}
+                  }
+                }}
+             end)
+         }}
+      else
+        {:ok,
+         %{
+           answers: %{
+             "category" => %{
+               choice: "printed_document",
+               confidence: 0.6,
+               probabilities: %{"printed_document" => 0.6, "other" => 0.4}
+             }
+           }
+         }}
+      end
+    end
+
+    assert {:ok, result} = ScreenplayImport.run(source, services: %{observe: observe})
+    refute result["coverage"]["complete"]
+
+    assert [%{"reason_code" => "insufficient_evidence", "explanation" => explanation}] =
+             result["unresolved"]
+
+    assert explanation =~ "Printed entity candidate"
+  end
+
   describe "definition/1" do
     test "constructs valid 15-stage unified pipeline definition with valid DAG" do
       defn = ScreenplayImport.definition()
@@ -706,7 +754,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
 
       # Canonical unresolved items must contain the unresolved entity
       unres_items = ScreenplayImport.build_canonical_unresolved(result.coverage)
-      assert Enum.any?(unres_items, &(&1["reason_code"] == "unresolved_printed_entity"))
+      assert Enum.any?(unres_items, &(&1["explanation"] =~ "Printed entity candidate"))
     end
   end
 end

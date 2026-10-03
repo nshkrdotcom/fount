@@ -935,7 +935,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     %{
       "span_ids" => ["source"],
       "entity_ids" => [],
-      "reason_code" => "unresolved_printed_entity",
+      "reason_code" => "insufficient_evidence",
       "explanation" =>
         "Printed entity candidate '#{Map.get(cand, :clean_text, "")}' unresolved: #{inspect(reason)}"
     }
@@ -945,7 +945,7 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     %{
       "span_ids" => ["source"],
       "entity_ids" => [],
-      "reason_code" => "unresolved_printed_entity",
+      "reason_code" => "insufficient_evidence",
       "explanation" => "Printed entity candidate unresolved: #{inspect(other)}"
     }
   end

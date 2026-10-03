@@ -11,8 +11,6 @@ defmodule Fount.Intelligence.Pipelines.Locations do
 
   alias Fount.Intelligence.Pipeline.{Definition, Stage}
 
-  @slugline_regex ~r/^(INT\.?\/?EXT\.?|EXT\.?\/?INT\.?|INT\.?|EXT\.?|I\/E\.?)\s+(.*?)(?:\s+-\s+([A-Z0-9\s]+(?:\s*\([^)]+\))?))?$/i
-
   @doc "Builds the Locations pipeline definition."
   @spec definition(keyword()) :: Definition.t()
   def definition(opts \\ []) do
@@ -50,7 +48,7 @@ defmodule Fount.Intelligence.Pipelines.Locations do
   # Stage 1: Extract & Deconstruct Sluglines
   # ============================================================================
 
-  @doc "Deconstructs all scene headings in the screenplay."
+  @doc "Deconstructs all scene headings in the screenplay using Fount's core slugline parser."
   def extract_headings(context, _inputs, _config) do
     source_text =
       case context.source do
@@ -92,79 +90,67 @@ defmodule Fount.Intelligence.Pipelines.Locations do
         _ -> {nil, nil}
       end
 
-    {setting, raw_place, raw_time} =
-      case Regex.run(@slugline_regex, text) do
-        [_, s, p, t] -> {String.trim(s), String.trim(p), String.trim(t)}
-        [_, s, p] -> {String.trim(s), String.trim(p), nil}
-        _ -> {"UNKNOWN", text, nil}
-      end
+    # Delegate to Fount's battle-tested SceneHeading parser
+    parsed = Fount.SceneHeading.parse(text)
 
-    {time_of_day, temporal_modifier} = extract_time_parts(raw_time)
-    {primary_place, sub_location} = split_primary_and_sub(raw_place)
+    primary_place = parsed.parent_place || parsed.location || text
+    sub_location = parsed.subplace
+
+    setting = normalize_context(parsed.context)
+    time_of_day = parsed.time_of_day || parsed.time
+    temporal_modifier = parsed.relative_time || format_modifiers(parsed.modifiers)
 
     %{
       element_id: elem.id,
       scene_id: if(scene, do: scene.id, else: nil),
       scene_ordinal: scene_ordinal,
       full_text: text,
-      setting: normalize_setting(setting),
-      raw_place: raw_place,
+      setting: setting,
+      raw_place: parsed.location,
       primary_place: primary_place,
       sub_location: sub_location,
+      subplaces: parsed.subplaces,
       time_of_day: time_of_day,
       temporal_modifier: temporal_modifier,
+      date_or_era: parsed.date_or_era,
       source_span: elem.source_span,
       content_span: elem.content_span
     }
   end
 
-  defp normalize_setting(s) do
-    upper = String.upcase(s)
+  defp normalize_context(nil), do: "UNKNOWN"
+  defp normalize_context(ctx) when is_binary(ctx) do
+    clean = ctx |> String.trim() |> String.replace(".", "") |> String.upcase()
     cond do
-      String.starts_with?(upper, "INT/EXT") or String.starts_with?(upper, "I/E") -> "INT/EXT"
-      String.starts_with?(upper, "EXT/INT") -> "INT/EXT"
-      String.starts_with?(upper, "INT") -> "INT"
-      String.starts_with?(upper, "EXT") -> "EXT"
-      true -> "UNKNOWN"
+      clean in ["INT/EXT", "EXT/INT", "IE", "I/E"] -> "INT/EXT"
+      String.starts_with?(clean, "INT") -> "INT"
+      String.starts_with?(clean, "EXT") -> "EXT"
+      true -> clean
     end
   end
 
-  defp extract_time_parts(nil), do: {nil, nil}
-  defp extract_time_parts(raw_time) do
-    case Regex.run(~r/^([A-Z0-9\s]+?)(?:\s*\(([^)]+)\))?$/, raw_time) do
-      [_, tod, modifier] -> {String.trim(tod), String.trim(modifier)}
-      [_, tod] -> {String.trim(tod), nil}
-      _ -> {raw_time, nil}
-    end
-  end
-
-  defp split_primary_and_sub(raw_place) do
-    parts = String.split(raw_place, " - ")
-    case parts do
-      [primary, sub | rest] ->
-        {String.trim(primary), String.trim(Enum.join([sub | rest], " - "))}
-
-      [single] ->
-        {String.trim(single), nil}
-
-      [] ->
-        {"UNKNOWN", nil}
-    end
+  defp format_modifiers([]), do: nil
+  defp format_modifiers(modifiers) when is_list(modifiers) do
+    Enum.join(modifiers, ", ")
   end
 
   # ============================================================================
   # Stage 2: Canonicalize Locations
   # ============================================================================
 
-  @doc "Groups headings by primary place and forms canonical location profiles."
+  @doc "Groups deconstructed headings into canonical location entities."
   def canonicalize_locations(_context, inputs, _config) do
     headings = inputs[:extract_headings][:headings] || []
 
     locations =
       headings
-      |> Enum.group_by(& &1.primary_place)
-      |> Enum.map(fn {primary_name, heading_group} ->
-        entity_id = "entity:location:" <> Fount.ID.hash(primary_name)
+      |> Enum.reject(&is_nil(&1.primary_place))
+      |> Enum.group_by(fn h ->
+        h.primary_place |> String.trim() |> String.upcase()
+      end)
+      |> Enum.map(fn {canonical_key, heading_group} ->
+        display_name = hd(heading_group).primary_place
+        entity_id = "entity:location:" <> Fount.ID.hash(canonical_key)
 
         settings =
           heading_group
@@ -190,7 +176,8 @@ defmodule Fount.Intelligence.Pipelines.Locations do
 
         %{
           entity_id: entity_id,
-          name: primary_name,
+          name: display_name,
+          canonical_key: canonical_key,
           settings: settings,
           sub_locations: sub_locations,
           times_of_day: times,
@@ -214,16 +201,19 @@ defmodule Fount.Intelligence.Pipelines.Locations do
     headings = inputs[:extract_headings][:headings] || []
     locations = inputs[:canonicalize_locations][:locations] || []
 
-    location_map = Map.new(locations, &{&1.name, &1.entity_id})
+    location_map = Map.new(locations, &{&1.canonical_key, &1.entity_id})
 
     linked_headings =
       Enum.map(headings, fn h ->
-        place_id = Map.get(location_map, h.primary_place)
+        key = if h.primary_place, do: h.primary_place |> String.trim() |> String.upcase(), else: ""
+        place_id = Map.get(location_map, key)
 
         h
         |> Map.put(:place_entity_id, place_id)
-        |> Map.put(:occurrence_id, "#{place_id}:occ:#{h.element_id}")
+        |> Map.put(:occurrence_id, if(place_id, do: "#{place_id}:occ:#{h.element_id}", else: nil))
       end)
+
+    unparsed = Enum.filter(linked_headings, fn h -> is_nil(h.place_entity_id) end)
 
     result = %{
       locations: locations,
@@ -231,8 +221,8 @@ defmodule Fount.Intelligence.Pipelines.Locations do
       headings: linked_headings,
       heading_count: length(linked_headings),
       coverage: %{
-        complete: true,
-        unparsed_headings: []
+        complete: Enum.empty?(unparsed),
+        unparsed_headings: Enum.map(unparsed, & &1.element_id)
       }
     }
 

@@ -106,9 +106,14 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
         ),
         Stage.new!(
           id: :classify_entities,
-          type: :deterministic,
+          type: :system_one_pack,
           depends_on: [:extract_non_characters],
-          handler: &PrintedText.classify_entities/3
+          handler: PrintedText,
+          config: %{
+            questions: Questions.PrintedText.prepared(),
+            concurrency: Keyword.get(opts, :printed_text_concurrency, 8),
+            gating: %{act_threshold: 0.80, review_threshold: 0.60, margin: 0.15}
+          }
         ),
         Stage.new!(
           id: :assemble_entities,

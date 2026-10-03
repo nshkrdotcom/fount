@@ -89,7 +89,17 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
 
           {:ok, %{candidate_decisions: candidate_decisions}}
         else
-          {:ok, %{outcome: :act, score: 0.95, answer: %{choice: :same_person, noul: 0.95}}}
+          if is_map(state) and
+               (Map.has_key?(state, :candidate_id) or Map.has_key?(state, :clean_text)) do
+            {:ok, state,
+             %{
+               answers: %{
+                 "category" => %{choice: "printed_document", confidence: 0.95}
+               }
+             }}
+          else
+            {:ok, %{outcome: :act, score: 0.95, answer: %{choice: :same_person, noul: 0.95}}}
+          end
         end
       end
 
@@ -219,7 +229,17 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImportTest do
 
           {:ok, %{candidate_decisions: candidate_decisions}}
         else
-          {:ok, %{outcome: :act, score: 0.95, answer: %{choice: :same_person, noul: 0.95}}}
+          if is_map(state) and
+               (Map.has_key?(state, :candidate_id) or Map.has_key?(state, :clean_text)) do
+            {:ok, state,
+             %{
+               answers: %{
+                 "category" => %{choice: "printed_document", confidence: 0.95}
+               }
+             }}
+          else
+            {:ok, %{outcome: :act, score: 0.95, answer: %{choice: :same_person, noul: 0.95}}}
+          end
         end
       end
 

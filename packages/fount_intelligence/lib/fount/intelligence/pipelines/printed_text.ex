@@ -10,6 +10,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
   @behaviour Fount.Intelligence.Pipeline.StageHandler
 
   alias Fount.Intelligence.Pipeline.{Context, Definition, Stage}
+  alias Fount.Intelligence.Pipelines.Questions
 
   @insert_regex ~r/^(TITLE\s+CARD|TITLE|INSERT(?:\s*-\s*|\s*:\s*)?|ON\s+SCREEN|CHYRON|SUPER|ON\s+THE\s+TRANSCRIPT|ON\s+[A-Z0-9\s']+\s+PAGE)[:\s]+(.*)$/i
 
@@ -18,7 +19,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
   def definition(opts \\ []) do
     Definition.new!(
       id: :printed_text_pipeline,
-      version: 1,
+      version: 2,
       name: "Screenplay Printed Text & Non-Character Entities Pipeline",
       stages: [
         Stage.new!(
@@ -29,9 +30,14 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
         ),
         Stage.new!(
           id: :classify_entities,
-          type: :deterministic,
+          type: :system_one_pack,
           depends_on: [:extract_non_characters],
-          handler: &__MODULE__.classify_entities/3
+          handler: __MODULE__,
+          config: %{
+            questions: Questions.PrintedText.prepared(),
+            concurrency: Keyword.get(opts, :printed_text_concurrency, 8),
+            gating: %{act_threshold: 0.80, review_threshold: 0.60, margin: 0.15}
+          }
         ),
         Stage.new!(
           id: :assemble_entities,
@@ -45,18 +51,6 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
 
   @impl Fount.Intelligence.Pipeline.StageHandler
   def execute(_context, _inputs, _config), do: {:ok, %{}}
-
-  # ============================================================================
-  @printed_prefixes [
-    "TITLE",
-    "INSERT",
-    "SUPER:",
-    "CHYRON:",
-    "ON SCREEN",
-    "ON THE ",
-    "COUNT "
-  ]
-  @printed_contains [" / ", "OFFICE:", "CHARGE"]
 
   # ============================================================================
   # Stage 1: Extract Non-Character Candidates
@@ -124,8 +118,10 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
     index = Enum.find_index(elements, &(&1.id == cue.element_id))
     cue_text = resolve_cue_text(elem, cue)
     span = resolve_cue_span(cue, elem)
+    id = "printed_cand:#{elem.id}:reviewed_#{Fount.ID.hash(cue_text)}"
 
     %{
+      id: id,
       type: if(elem.type == :character, do: :printed_cue, else: :action_insert),
       text: cue_text,
       payload_text:
@@ -215,6 +211,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
     text = elem.text |> Context.admissible_text() |> String.trim()
 
     candidate = %{
+      id: "printed_cand:#{elem.id}:centered",
       type: :centered_title,
       text: text,
       payload_text: text,
@@ -243,6 +240,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
 
   defp build_printed_candidate(elem, text, payload_text, curr_ord) do
     %{
+      id: "printed_cand:#{elem.id}:cue",
       type: :printed_cue,
       text: text,
       payload_text: payload_text,
@@ -265,11 +263,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
 
   defp printed_cue?(text) do
     upper = String.trim(String.upcase(text))
-
-    String.ends_with?(upper, ":") or
-      Regex.match?(@insert_regex, upper) or
-      Enum.any?(@printed_prefixes, &String.starts_with?(upper, &1)) or
-      Enum.any?(@printed_contains, &String.contains?(upper, &1))
+    String.ends_with?(upper, ":") or Regex.match?(@insert_regex, upper)
   end
 
   defp extract_action_candidates(elem, scene_ord) do
@@ -318,6 +312,7 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
 
         [
           %{
+            id: "printed_cand:#{elem.id}:line_#{line_idx}",
             type: :action_insert,
             marker: String.trim(marker),
             text: trimmed,
@@ -350,45 +345,59 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
   end
 
   # ============================================================================
-  # Stage 2: Classify Entities
+  # StageHandler Pack Callbacks
   # ============================================================================
 
-  @doc "Classifies non-character candidates into semantic categories."
+  @impl Fount.Intelligence.Pipeline.StageHandler
+  def packs(_context, inputs) do
+    candidates = get_in(inputs, [:extract_non_characters, :candidates]) || []
+
+    Enum.map(candidates, fn cand ->
+      %{
+        id: cand.id,
+        candidate: cand,
+        state: %{
+          id: cand.id,
+          candidate_id: cand.id,
+          text: Map.get(cand, :text, ""),
+          clean_text: Map.get(cand, :clean_text, ""),
+          payload_text: Map.get(cand, :payload_text),
+          scene_ordinal: Map.get(cand, :scene_ordinal, 1),
+          type: Map.get(cand, :type, :unknown)
+        }
+      }
+    end)
+  end
+
+  @impl Fount.Intelligence.Pipeline.StageHandler
+  def to_pack(pack, _context) do
+    questions = Questions.PrintedText.candidate_questions(pack.candidate)
+    {pack.state, questions}
+  end
+
+  # ============================================================================
+  # Stage 2: Classify Entities (Deterministic Fallback)
+  # ============================================================================
+
+  @doc "Classifies non-character candidates into semantic categories (deterministic fallback)."
   def classify_entities(_context, inputs, _config) do
     extract_data = inputs[:extract_non_characters] || %{}
     candidates = Map.get(extract_data, :candidates, [])
 
-    classified =
-      Enum.map(candidates, fn item ->
-        category = categorize(item)
-        Map.put(item, :category, category)
+    decisions =
+      Map.new(candidates, fn item ->
+        choice = if Map.has_key?(item, :category), do: item.category, else: "printed_document"
+
+        {to_string(item.id),
+         %{
+           "category" => %{
+             outcome: :act,
+             answer: %{choice: choice, confidence: 0.9}
+           }
+         }}
       end)
 
-    {:ok, %{classified: classified, total_classified: length(classified)}}
-  end
-
-  defp categorize(%{type: :action_insert}), do: :document_text
-  defp categorize(%{type: :centered_title}), do: :document_text
-
-  defp categorize(%{clean_text: clean_text, text: raw_text}) do
-    upper = String.upcase(clean_text)
-    raw_upper = String.upcase(raw_text)
-
-    cond do
-      raw_upper =~ ~r/OFFICE:\s*$/i ->
-        :heading_insert
-
-      upper =~
-          ~r/(?:POLICE|ORGANIZED\s+CRIME|DEVELOPMENT|COUNSEL|DEPARTMENT|DIVISION|CORP|LLC|INC)\b/i ->
-        :organization
-
-      upper =~
-          ~r/(?:TITLE|CHARGE|COUNT|TRANSCRIPT|DOCUMENT|REPORT|PAGE|ORDER|SLIP|PRINTOUT|CONTRACT)\b/i ->
-        :document_text
-
-      true ->
-        :document_text
-    end
+    {:ok, %{decisions: decisions, total_classified: map_size(decisions)}}
   end
 
   # ============================================================================
@@ -397,72 +406,46 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
 
   @doc "Assembles classified items into deduplicated canonical entities with linked occurrences."
   def assemble_entities(_context, inputs, _config) do
-    classify_data = inputs[:classify_entities] || %{}
-    classified = Map.get(classify_data, :classified, [])
+    candidates =
+      get_in(inputs, [:extract_non_characters, :candidates]) ||
+        get_in(inputs, [:classify_entities, :classified]) ||
+        []
 
-    # Group occurrences into canonical entities by kind and canonical uppercase name
+    decisions = get_in(inputs, [:classify_entities, :decisions]) || %{}
+
+    {accepted_items, unassessed, excluded} =
+      Enum.reduce(candidates, {[], [], []}, fn cand, {acc_acc, acc_unass, acc_excl} ->
+        case evaluate_candidate_item(cand, decisions) do
+          {:ok, item} ->
+            {[item | acc_acc], acc_unass, acc_excl}
+
+          {:excluded, reason} ->
+            {acc_acc, acc_unass, [%{candidate: cand, reason: reason} | acc_excl]}
+
+          {:unresolved, reason} ->
+            {acc_acc, [%{candidate: cand, reason: reason} | acc_unass], acc_excl}
+        end
+      end)
+
     grouped =
-      classified
+      accepted_items
       |> Enum.with_index(1)
       |> Enum.group_by(fn {item, _idx} ->
-        {item.category, String.trim(String.upcase(item.clean_text))}
+        {item.kind, String.trim(String.upcase(item.clean_text))}
       end)
 
-    canonical_entities =
-      grouped
-      |> Enum.map(fn {{kind, canonical_key}, occurrences_with_idx} ->
-        entity_id = "entity:#{kind}:" <> Fount.ID.hash(canonical_key)
-        display_name = hd(occurrences_with_idx) |> elem(0) |> Map.get(:clean_text)
-
-        occurrence_ids =
-          Enum.map(occurrences_with_idx, fn {item, idx} ->
-            "#{entity_id}:occ:#{item.element_id}:#{idx}"
-          end)
-
-        %{
-          entity_id: entity_id,
-          kind: to_string(kind),
-          name: display_name,
-          canonical_key: canonical_key,
-          occurrence_count: length(occurrences_with_idx),
-          occurrence_ids: occurrence_ids,
-          sample_evidence: hd(occurrences_with_idx) |> elem(0) |> Map.get(:source_span)
-        }
-      end)
-      |> Enum.sort_by(& &1.occurrence_count, :desc)
-
-    # Flatten occurrences with backlink to canonical entity_id
-    occurrences =
-      grouped
-      |> Enum.flat_map(fn {{kind, canonical_key}, occurrences_with_idx} ->
-        entity_id = "entity:#{kind}:" <> Fount.ID.hash(canonical_key)
-
-        Enum.map(occurrences_with_idx, fn {item, idx} ->
-          %{
-            occurrence_id: "#{entity_id}:occ:#{item.element_id}:#{idx}",
-            entity_id: entity_id,
-            kind: to_string(kind),
-            name: item.clean_text,
-            raw_text: item.text,
-            payload_text: item.payload_text,
-            scene_ordinal: item.scene_ordinal,
-            evidence: %{
-              element_id: item.element_id,
-              source_span: item.source_span,
-              content_span: item.content_span
-            }
-          }
-        end)
-      end)
+    canonical_entities = build_canonical_entities(grouped)
+    occurrences = build_occurrences(grouped)
 
     by_kind = Enum.group_by(canonical_entities, & &1.kind)
 
     documents = Map.get(by_kind, "document_text", [])
     organizations = Map.get(by_kind, "organization", [])
     heading_inserts = Map.get(by_kind, "heading_insert", [])
+    props = Map.get(by_kind, "prop", [])
 
     result = %{
-      total_items_processed: length(classified),
+      total_items_processed: length(candidates),
       entities: canonical_entities,
       total_entity_count: length(canonical_entities),
       occurrences: occurrences,
@@ -470,12 +453,101 @@ defmodule Fount.Intelligence.Pipelines.PrintedText do
       document_count: length(documents),
       organization_count: length(organizations),
       heading_insert_count: length(heading_inserts),
+      prop_count: length(props),
       documents: documents,
       organizations: organizations,
       heading_inserts: heading_inserts,
-      schema_version: 1
+      props: props,
+      excluded_count: length(excluded),
+      unresolved_count: length(unassessed),
+      unresolved: unassessed,
+      schema_version: 2
     }
 
     {:ok, result}
+  end
+
+  defp evaluate_candidate_item(cand, decisions) do
+    raw_choice = resolve_candidate_choice(cand, decisions)
+
+    case Questions.PrintedText.category_to_presentation(raw_choice) do
+      {:ok, canonical_kind, meta} ->
+        item =
+          cand
+          |> Map.put(:kind, canonical_kind)
+          |> Map.put(:category, meta.category)
+          |> Map.put(:presentation, meta.presentation)
+
+        {:ok, item}
+
+      other ->
+        other
+    end
+  end
+
+  defp resolve_candidate_choice(cand, decisions) do
+    cid = to_string(Map.get(cand, :id) || Map.get(cand, "id") || "")
+    cand_dec = Map.get(decisions, cid) || %{}
+    category_dec = Map.get(cand_dec, "category") || Map.get(cand_dec, :category)
+
+    cond do
+      is_map(category_dec) ->
+        Map.get(category_dec, :answer, %{}) |> Map.get(:choice) ||
+          get_in(category_dec, ["answer", "choice"])
+
+      Map.has_key?(cand, :category) ->
+        cand.category
+
+      true ->
+        nil
+    end
+  end
+
+  defp build_canonical_entities(grouped) do
+    grouped
+    |> Enum.map(fn {{kind, canonical_key}, occurrences_with_idx} ->
+      entity_id = "entity:#{kind}:" <> Fount.ID.hash(canonical_key)
+      display_name = hd(occurrences_with_idx) |> elem(0) |> Map.get(:clean_text)
+
+      occurrence_ids =
+        Enum.map(occurrences_with_idx, fn {item, idx} ->
+          "#{entity_id}:occ:#{item.element_id}:#{idx}"
+        end)
+
+      %{
+        entity_id: entity_id,
+        kind: to_string(kind),
+        name: display_name,
+        canonical_key: canonical_key,
+        occurrence_count: length(occurrences_with_idx),
+        occurrence_ids: occurrence_ids,
+        sample_evidence: hd(occurrences_with_idx) |> elem(0) |> Map.get(:source_span)
+      }
+    end)
+    |> Enum.sort_by(& &1.occurrence_count, :desc)
+  end
+
+  defp build_occurrences(grouped) do
+    grouped
+    |> Enum.flat_map(fn {{kind, canonical_key}, occurrences_with_idx} ->
+      entity_id = "entity:#{kind}:" <> Fount.ID.hash(canonical_key)
+
+      Enum.map(occurrences_with_idx, fn {item, idx} ->
+        %{
+          occurrence_id: "#{entity_id}:occ:#{Map.get(item, :element_id, "unknown")}:#{idx}",
+          entity_id: entity_id,
+          kind: to_string(kind),
+          name: Map.get(item, :clean_text, ""),
+          raw_text: Map.get(item, :text, ""),
+          payload_text: Map.get(item, :payload_text),
+          scene_ordinal: Map.get(item, :scene_ordinal, 1),
+          evidence: %{
+            element_id: Map.get(item, :element_id),
+            source_span: Map.get(item, :source_span),
+            content_span: Map.get(item, :content_span)
+          }
+        }
+      end)
+    end)
   end
 end

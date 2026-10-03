@@ -52,9 +52,7 @@ defmodule Fount.Intelligence.Pipeline.Context do
   def resource_limits(%__MODULE__{} = context) do
     Keyword.get(context.opts, :resource_limits) ||
       get_in(context.definition, [Access.key(:resource_policy, %{}), :limits]) ||
-      ResourceLimits.new(
-        get_in(context.definition, [Access.key(:resource_policy, %{})]) || []
-      )
+      ResourceLimits.new(get_in(context.definition, [Access.key(:resource_policy, %{})]) || [])
   end
 
   @doc "Returns the caller's selected screenplay, or parses source for standalone execution."

@@ -545,6 +545,29 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
            )
   end
 
+  test "starting a semantic worker durably registers it for host restart" do
+    fixture_service!()
+    assert {:ok, %{project: project}} = create_import("SI02 durable worker launch")
+
+    assert {:ok, %{run: run, access: access}} =
+             Launch.assess_project("test-owner", project["id"], %{"command_id" => "durable-worker"})
+
+    assert {:ok, _} = FountRun.pause_run(Fount.Repo, run["id"], owner_context(run))
+    assert {:ok, pid} = FountWeb.WorkerSupervisor.start_run(access)
+
+    try do
+      assert Enum.any?(Store.launched_runs(Fount.Repo), &(&1["run_id"] == run["id"]))
+      assert {:ok, ^pid} = FountWeb.WorkerSupervisor.start_run(access)
+      assert Ecto.Adapters.SQL.query!(
+               Fount.Repo,
+               "SELECT count(*) FROM fount_run_provider_requests WHERE run_id=$1::text::uuid",
+               [run["id"]]
+             ).rows == [[0]]
+    after
+      DynamicSupervisor.terminate_child(FountWeb.WorkerSupervisor, pid)
+    end
+  end
+
   test "expired worker is fenced and a restarted worker finishes the same Run" do
     fixture_service!()
     assert {:ok, %{project: project}} = create_import("SI02 fencing")
@@ -662,6 +685,19 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
       [run["id"]]
     )
 
+    unavailable_store = fn :recovery, _payload -> {:error, :storage_error} end
+
+    assert {:error, :storage_error} =
+             FountRun.step(
+               Fount.Repo,
+               run["id"],
+               context,
+               Keyword.put(opts, :semantic_store, unavailable_store)
+             )
+
+    assert {:ok, interrupted} = FountRun.get_run(Fount.Repo, run["id"], context)
+    assert interrupted["status"] == "running"
+
     assert {:error, :ambiguous_provider_outcome} =
              FountRun.step(Fount.Repo, run["id"], context, opts)
 
@@ -675,6 +711,20 @@ defmodule FountWeb.SI02SemanticImportAssessmentIntegrationTest do
              )
 
     assert result.rows == [["unknown"]]
+
+    assert {:ok, assessment} =
+             SemanticStore.latest_assessment_for_revision(
+               Fount.Repo,
+               "test-owner",
+               project["id"],
+               run["plan"]["base_revision_id"]
+             )
+
+    assert assessment["status"] == "failed"
+    assert assessment["error"] == %{"reason" => "ambiguous_provider_outcome"}
+    assert {:ok, root} = Fount.Persistence.load(Fount.Repo, project["key"])
+    assert {:ok, semantic} = FountWeb.SemanticContext.load(Fount.Repo, "test-owner", project, root)
+    assert semantic.assessment_state == :failed
   end
 
   test "forged durable chunk source is rejected before provider dispatch" do

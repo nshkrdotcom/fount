@@ -204,6 +204,14 @@ defmodule FountWeb.Services do
   defp semantic_worker_step_opts(owner_id, run) do
     with {:ok, client} <- assessment_client() do
       callback = fn
+        :recovery, payload ->
+          FountWeb.SemanticStore.fail_interrupted_assessment(
+            Fount.Repo,
+            owner_id,
+            run["id"],
+            payload["reason"]
+          )
+
         :status, payload ->
           FountWeb.SemanticStore.update_assessment_status(
             Fount.Repo,

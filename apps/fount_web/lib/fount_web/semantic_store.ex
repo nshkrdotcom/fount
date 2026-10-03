@@ -311,6 +311,24 @@ defmodule FountWeb.SemanticStore do
     end
   end
 
+  @doc "Closes an interrupted assessment after Run has fenced an uncertain provider acknowledgement."
+  def fail_interrupted_assessment(repo, owner, run_id, reason) do
+    case SQL.query(
+           repo,
+           """
+           UPDATE fount_web_semantic_assessments
+           SET status='failed',error=$3::jsonb,completed_at=now(),updated_at=now()
+           WHERE owner_id=$1 AND run_id=$2::text::uuid AND status IN ('queued','running')
+             AND EXISTS(SELECT 1 FROM fount_runs r WHERE r.id=fount_web_semantic_assessments.run_id AND r.status='partial')
+           """,
+           [owner, run_id, %{"reason" => reason}],
+           log: false
+         ) do
+      {:ok, _} -> :ok
+      {:error, error} -> {:error, storage_reason(error)}
+    end
+  end
+
   @doc "Persists source-coverage progress for an in-flight assessment without mutating an immutable result."
   def update_assessment_progress(repo, owner, assessment_id, coverage, run_id \\ nil)
       when is_binary(owner) and is_binary(assessment_id) and is_map(coverage) do

@@ -14,7 +14,7 @@ defmodule FountRun.ExecutionStore do
     with true <- ClosedMap.uuid_string(run_id),
          true <- ClosedMap.nonempty_string(worker_id),
          true <- is_integer(lease_ms) and lease_ms >= 1_000 and lease_ms <= 3_600_000 do
-      tx(repo, fn -> claim_locked(repo, run_id, worker_id, context, lease_ms) end)
+      tx(repo, fn -> claim_locked(repo, run_id, worker_id, context, lease_ms, opts) end)
       |> unwrap_claim()
     else
       _ -> {:error, :invalid_claim}
@@ -506,7 +506,7 @@ defmodule FountRun.ExecutionStore do
 
   # -- claim/reclaim ------------------------------------------------------------
 
-  defp claim_locked(repo, run_id, worker_id, context, lease_ms) do
+  defp claim_locked(repo, run_id, worker_id, context, lease_ms, opts) do
     run = locked_run(repo, run_id)
     authorize!(repo, run, context, :manage_run)
     step = active_or_next_step(repo, run)
@@ -515,7 +515,7 @@ defmodule FountRun.ExecutionStore do
       {:blocked, :no_work}
     else
       case Transition.evaluate(run, step, :claim) do
-        :continue -> claim_step(repo, run, step, worker_id, context, lease_ms)
+        :continue -> claim_step(repo, run, step, worker_id, context, lease_ms, opts)
         {:halt, :pause_requested} -> {:blocked, :pause_requested}
         {:halt, :stop_requested} -> {:blocked, :stop_requested}
         {:halt, reason} -> fence_invalid_step(repo, run, step, context, reason)
@@ -550,13 +550,13 @@ defmodule FountRun.ExecutionStore do
     )
   end
 
-  defp claim_step(repo, run, step, worker_id, context, lease_ms) do
+  defp claim_step(repo, run, step, worker_id, context, lease_ms, opts) do
     cond do
       step["lease_live"] ->
         {:blocked, :busy}
 
       ambiguous_provider?(repo, step["id"]) ->
-        mark_ambiguous(repo, run, step, context)
+        mark_ambiguous(repo, run, step, context, opts)
 
       true ->
         q!(
@@ -599,7 +599,7 @@ defmodule FountRun.ExecutionStore do
     end
   end
 
-  defp mark_ambiguous(repo, run, step, context) do
+  defp mark_ambiguous(repo, run, step, context, opts) do
     q!(
       repo,
       "UPDATE fount_run_provider_requests SET status='unknown',updated_at=now() WHERE step_id=$1::text::uuid AND status='dispatched'",
@@ -628,6 +628,19 @@ defmodule FountRun.ExecutionStore do
       "step_id" => step["id"],
       "actor" => context.principal.id
     })
+
+    case Keyword.get(opts, :semantic_store) do
+      callback when is_function(callback, 2) ->
+        case callback.(:recovery, %{"reason" => "ambiguous_provider_outcome"}) do
+          :ok -> :ok
+          {:ok, _} -> :ok
+          {:error, reason} -> rollback(repo, reason)
+          _ -> rollback(repo, :semantic_store_invalid_response)
+        end
+
+      _ ->
+        :ok
+    end
 
     {:blocked, :ambiguous_provider_outcome}
   end

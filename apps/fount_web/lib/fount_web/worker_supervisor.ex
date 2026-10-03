@@ -16,7 +16,8 @@ defmodule FountWeb.WorkerSupervisor do
 
     with {:ok, context} <- FountWeb.Actors.owner_context(owner, screenplay_id),
          {:ok, run} <- FountRun.get_run(Fount.Repo, access["run_id"], context),
-         {:ok, step_opts} <- FountWeb.Services.worker_step_opts(owner, screenplay_id, run) do
+         {:ok, step_opts} <- FountWeb.Services.worker_step_opts(owner, screenplay_id, run),
+         {:ok, _access} <- FountWeb.Store.mark_launched(Fount.Repo, owner, run["id"]) do
       opts = [
         repo: Fount.Repo,
         run_id: access["run_id"],

@@ -3,11 +3,19 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
   Pre-compiled System One questions for cast classification.
   """
 
-  @doc "Builds the compiled and fingerprinted Prepared question set for cue role classification."
+  alias Fount.Observe.Question
+  alias Fount.Writing.CanonicalJSON
+
+  @doc "Builds the compiled question set for cue role classification."
   def prepared do
-    SystemOneSDK.prepare!([
+    questions()
+  end
+
+  @doc "Returns the question definitions."
+  def questions do
+    [
       {"role",
-       SystemOneSDK.choice(
+       Question.choice(
          "Classify the dramatic function of this screenplay candidate element in its immediate scene context.",
          [
            {"speech", "A character delivering spoken dialogue."},
@@ -17,11 +25,11 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
          ]
        )},
       {"physical",
-       SystemOneSDK.noul(
+       Question.noul(
          "Is the named entity physically present in the physical scene location (not a voice-over, off-screen telephone voice, or mental memory)?"
        )},
       {"delivery",
-       SystemOneSDK.choice(
+       Question.choice(
          "What is the dialogue delivery mode?",
          [
            {"direct", "Spoken directly aloud within the scene."},
@@ -30,11 +38,13 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
            {"filtered", "Transmitted via telephone, radio, or electronic speaker filter."}
          ]
        )}
-    ])
+    ]
   end
 
-  @doc "Returns the static fingerprint of the prepared question suite."
+  @doc "Returns the static fingerprint of the question suite."
   def fingerprint do
-    SystemOneSDK.Prepared.fingerprint(prepared())
+    questions()
+    |> Enum.map(fn {key, q} -> {key, Question.specification(q)} end)
+    |> CanonicalJSON.hash()
   end
 end

@@ -3,15 +3,23 @@ defmodule Fount.Intelligence.Pipelines.Questions.Identity do
   Pre-compiled System One questions for character identity, alias, and relationship verification.
   """
 
-  @doc "Builds the compiled and fingerprinted Prepared question set for character identity verification."
+  alias Fount.Observe.Question
+  alias Fount.Writing.CanonicalJSON
+
+  @doc "Builds the compiled question set for character identity verification."
   def prepared do
-    SystemOneSDK.prepare!([
+    questions()
+  end
+
+  @doc "Returns the question definitions."
+  def questions do
+    [
       {"same_person",
-       SystemOneSDK.noul(
+       Question.noul(
          "Do these two character designations refer to the exact same dramatic person/individual?"
        )},
       {"relationship",
-       SystemOneSDK.choice(
+       Question.choice(
          "What is the identity relationship between these two character designations?",
          [
            {"identical", "The exact same character referred to by full name, nickname, or abbreviation."},
@@ -21,11 +29,13 @@ defmodule Fount.Intelligence.Pipelines.Questions.Identity do
            {"ambiguous", "Context is insufficient or contradictory to determine relationship."}
          ]
        )}
-    ])
+    ]
   end
 
   @doc "Returns the static fingerprint of the identity question suite."
   def fingerprint do
-    SystemOneSDK.Prepared.fingerprint(prepared())
+    questions()
+    |> Enum.map(fn {key, q} -> {key, Question.specification(q)} end)
+    |> CanonicalJSON.hash()
   end
 end

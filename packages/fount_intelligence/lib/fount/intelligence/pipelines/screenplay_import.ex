@@ -6,7 +6,8 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
   and Cross-Scene Identity) into a single, fully-observable, topologically-ordered
   execution graph.
 
-  Produces a complete semantic assessment artifact conforming to schema version 2.
+  Produces a complete semantic assessment artifact conforming to schema version 2
+  with strict occurrence remapping, evidence preservation, and explicit domain coverage.
   """
 
   @behaviour Fount.Intelligence.Pipeline.StageHandler
@@ -134,7 +135,8 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
             :assemble_entities,
             :assemble_identities
           ],
-          handler: &__MODULE__.assemble_master_import/3
+          handler: &__MODULE__.assemble_master_import/3,
+          config: %{schema: "semantic_import_v2"}
         )
       ]
     )
@@ -154,44 +156,120 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
     non_char_data = inputs[:assemble_entities] || %{}
     identity_data = inputs[:assemble_identities] || %{}
 
-    # Canonical characters unified by Identity clustering
+    # 1. Canonical characters unified by Identity clustering
     canonical_characters = Map.get(identity_data, :canonical_characters, Map.get(cast_data, :characters, []))
-    occurrences = Map.get(cast_data, :occurrences, [])
+    id_remap = Map.get(identity_data, :id_remap, %{})
+
+    # 2. Remap speaker occurrences to canonical entity IDs after alias merging
+    raw_speaker_occurrences = Map.get(cast_data, :occurrences, [])
+
+    remapped_speaker_occurrences =
+      Enum.map(raw_speaker_occurrences, fn occ ->
+        canonical_id = Map.get(id_remap, occ.entity_id, occ.entity_id)
+
+        occ
+        |> Map.put(:entity_id, canonical_id)
+        |> Map.put(:occurrence_id, "#{canonical_id}:occ:#{occ.element_id}")
+      end)
+
+    # 3. Heading occurrences
+    raw_headings = Map.get(locations_data, :headings, [])
+
+    heading_occurrences =
+      Enum.map(raw_headings, fn h ->
+        %{
+          occurrence_id: h.occurrence_id,
+          entity_id: h.place_entity_id,
+          element_id: h.element_id,
+          kind: :heading,
+          scene_ordinal: h.scene_ordinal,
+          text: h.full_text,
+          setting: h.setting,
+          time_of_day: h.time_of_day,
+          evidence: %{
+            element_id: h.element_id,
+            source_span: h.source_span,
+            content_span: h.content_span
+          }
+        }
+      end)
+
+    # 4. Printed text & non-character occurrences
+    non_char_occurrences = Map.get(non_char_data, :occurrences, [])
+
+    # 5. Locations, documents, organizations
     locations = Map.get(locations_data, :locations, [])
-    headings = Map.get(locations_data, :headings, [])
     documents = Map.get(non_char_data, :documents, [])
     organizations = Map.get(non_char_data, :organizations, [])
     temporal_links = Map.get(identity_data, :temporal_version_links, [])
     family_links = Map.get(identity_data, :family_relative_links, [])
 
+    # Unified canonical entities list
+    character_entities =
+      Enum.map(canonical_characters, fn char ->
+        %{
+          entity_id: char.entity_id,
+          kind: :character,
+          display_name: char.display_name,
+          canonical_key: String.upcase(char.display_name),
+          occurrence_count: char.occurrence_count,
+          occurrence_ids: char.occurrence_ids,
+          aliases: char.aliases,
+          evidence: char.evidence
+        }
+      end)
+
+    location_entities =
+      Enum.map(locations, fn loc ->
+        %{
+          entity_id: loc.entity_id,
+          kind: :location,
+          display_name: loc.name,
+          canonical_key: loc.canonical_key,
+          occurrence_count: loc.scene_count,
+          occurrence_ids: Enum.map(loc.heading_element_ids, &"#{loc.entity_id}:occ:#{&1}"),
+          settings: loc.settings,
+          sub_locations: loc.sub_locations,
+          times_of_day: loc.times_of_day
+        }
+      end)
+
+    all_entities = character_entities ++ location_entities ++ documents ++ organizations
+    all_occurrences = remapped_speaker_occurrences ++ heading_occurrences ++ non_char_occurrences
+
     # Master summary
     summary = %{
       character_count: length(canonical_characters),
-      speaker_turn_count: length(occurrences),
+      speaker_turn_count: length(remapped_speaker_occurrences),
       location_count: length(locations),
-      scene_heading_count: length(headings),
+      scene_heading_count: length(raw_headings),
       document_count: length(documents),
       organization_count: length(organizations),
       temporal_version_count: length(temporal_links),
       family_relationship_count: length(family_links),
-      total_entities: length(canonical_characters) + length(locations) + length(documents) + length(organizations)
+      total_entities: length(all_entities),
+      total_occurrences: length(all_occurrences)
     }
 
-    # Verify coverage across all domain components
-    coverage_complete =
-      get_in(cast_data, [:coverage, :complete]) != false and
-      get_in(locations_data, [:coverage, :complete]) != false and
-      get_in(identity_data, [:coverage, :complete]) != false
+    # Explicit domain coverage check
+    cast_complete = get_in(cast_data, [:coverage, :complete]) == true
+    locations_complete = get_in(locations_data, [:coverage, :complete]) == true
+    identity_complete = get_in(identity_data, [:coverage, :complete]) == true
+    entities_complete = map_size(non_char_data) > 0
+
+    coverage_complete = cast_complete and locations_complete and identity_complete and entities_complete
 
     assessment = %{
       schema_version: "semantic_import_v2",
       pipeline_id: :screenplay_import_pipeline,
       generated_at_ms: System.system_time(:millisecond),
       summary: summary,
+      entities: all_entities,
+      occurrences: all_occurrences,
       characters: canonical_characters,
-      speaker_occurrences: occurrences,
+      speaker_occurrences: remapped_speaker_occurrences,
       locations: locations,
-      scene_headings: headings,
+      scene_headings: raw_headings,
       documents: documents,
       organizations: organizations,
       temporal_versions: temporal_links,
@@ -199,6 +277,12 @@ defmodule Fount.Intelligence.Pipelines.ScreenplayImport do
       budget_settlement: if(context.budget, do: Map.from_struct(context.budget), else: nil),
       coverage: %{
         complete: coverage_complete,
+        domains: %{
+          cast: cast_complete,
+          locations: locations_complete,
+          identity: identity_complete,
+          entities: entities_complete
+        },
         unassessed: %{
           cast: get_in(cast_data, [:coverage, :unassessed_cues]) || [],
           headings: get_in(locations_data, [:coverage, :unparsed_headings]) || [],

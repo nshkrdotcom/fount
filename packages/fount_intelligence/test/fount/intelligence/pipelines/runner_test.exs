@@ -1,3 +1,10 @@
+defmodule TestPackHandler do
+  @behaviour Fount.Intelligence.Pipeline.StageHandler
+
+  def execute(_ctx, _inputs, _cfg), do: {:ok, %{}}
+  def packs(_ctx, _inputs), do: [%{id: 1}, %{id: 2}]
+end
+
 defmodule Fount.Intelligence.Pipeline.RunnerTest do
   use ExUnit.Case, async: true
 
@@ -246,11 +253,4 @@ defmodule Fount.Intelligence.Pipeline.RunnerTest do
       assert length(artifact.data.escalated) == 2
     end
   end
-end
-
-defmodule TestPackHandler do
-  @behaviour Fount.Intelligence.Pipeline.StageHandler
-
-  def execute(_ctx, _inputs, _cfg), do: {:ok, %{}}
-  def packs(_ctx, _inputs), do: [%{id: 1}, %{id: 2}]
 end

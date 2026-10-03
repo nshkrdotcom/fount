@@ -391,9 +391,22 @@ defmodule Fount.Intelligence.Pipelines.Identity do
         }
       end)
 
+    # Map from old entity_id to canonical entity_id for remapping occurrences
+    id_remap =
+      Enum.reduce(characters, %{}, fn char, acc ->
+        canonical_id = Map.get(name_to_entity_id, char.display_name, char.entity_id)
+        if canonical_id != char.entity_id do
+          Map.put(acc, char.entity_id, canonical_id)
+        else
+          acc
+        end
+      end)
+
     result = %{
       canonical_characters: clusters,
       total_canonical_characters: length(clusters),
+      name_to_entity_id: name_to_entity_id,
+      id_remap: id_remap,
       temporal_version_links: temporal_links,
       family_relative_links: family_links,
       verified_pair_count: length(verified_pairs),

@@ -49,8 +49,8 @@ defmodule Fount.Intelligence.Pipelines.Questions.Identity do
   def same_person_question(pair) when is_map(pair) do
     name_a = pair_char_name(pair, :char_a, "A")
     name_b = pair_char_name(pair, :char_b, "B")
-    id_a = pair_char_id(pair, :char_a, "1")
-    id_b = pair_char_id(pair, :char_b, "2")
+    id_a = pair_char_id(pair, :char_a)
+    id_b = pair_char_id(pair, :char_b)
 
     prompt =
       "Do provisional entity [#{id_a}] '#{name_a}' and provisional entity [#{id_b}] '#{name_b}' refer to the exact same dramatic person/individual?"
@@ -62,8 +62,8 @@ defmodule Fount.Intelligence.Pipelines.Questions.Identity do
   def relationship_question(pair) when is_map(pair) do
     name_a = pair_char_name(pair, :char_a, "A")
     name_b = pair_char_name(pair, :char_b, "B")
-    id_a = pair_char_id(pair, :char_a, "1")
-    id_b = pair_char_id(pair, :char_b, "2")
+    id_a = pair_char_id(pair, :char_a)
+    id_b = pair_char_id(pair, :char_b)
 
     prompt =
       "What is the identity relationship between provisional entity [#{id_a}] '#{name_a}' and provisional entity [#{id_b}] '#{name_b}'?"
@@ -98,11 +98,19 @@ defmodule Fount.Intelligence.Pipelines.Questions.Identity do
     Map.get(char, :display_name) || Map.get(char, "display_name") || fallback
   end
 
-  defp pair_char_id(pair, key, fallback) do
+  defp pair_char_id(pair, key) do
     char = Map.get(pair, key) || %{}
 
-    Map.get(char, :id) || Map.get(char, "id") || Map.get(char, :entity_id) ||
-      Map.get(char, "entity_id") || fallback
+    id =
+      Map.get(char, :entity_id) || Map.get(char, "entity_id") || Map.get(char, :id) ||
+        Map.get(char, "id")
+
+    if is_binary(id) and id != "" do
+      id
+    else
+      raise ArgumentError,
+            "Missing provisional entity ID for #{inspect(key)} in #{inspect(pair)}"
+    end
   end
 
   @doc "Returns the static fingerprint of the identity question suite."

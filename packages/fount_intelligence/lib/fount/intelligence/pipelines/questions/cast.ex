@@ -146,9 +146,9 @@ defmodule Fount.Intelligence.Pipelines.Questions.Cast do
     end)
   end
 
-  defp candidate_id(%{id: id}), do: to_string(id)
-  defp candidate_id(%{"id" => id}), do: to_string(id)
-  defp candidate_id(_), do: "unknown"
+  defp candidate_id(%{id: id}) when not is_nil(id) and id != "", do: to_string(id)
+  defp candidate_id(%{"id" => id}) when not is_nil(id) and id != "", do: to_string(id)
+  defp candidate_id(c), do: raise(ArgumentError, "Missing candidate ID: #{inspect(c)}")
 
   defp candidate_text(%{text: t}) when is_binary(t), do: t
   defp candidate_text(%{"text" => t}) when is_binary(t), do: t

@@ -107,8 +107,14 @@ defmodule Fount.Intelligence.Pipeline.InferenceBridge do
       "required" => ~w(role presence delivery confidence),
       "properties" => %{
         "role" => %{"type" => "string", "enum" => @valid_roles ++ ["ambiguous"]},
-        "presence" => %{"type" => "boolean"},
-        "delivery" => %{"type" => "string", "enum" => ~w(direct off_screen voice_over filtered)},
+        "presence" => %{
+          "type" => ["boolean", "string", "null"],
+          "enum" => [true, false, "present", "absent", "unknown", nil]
+        },
+        "delivery" => %{
+          "type" => "string",
+          "enum" => ~w(direct off_screen voice_over filtered unknown)
+        },
         "confidence" => %{"type" => "number", "minimum" => 0, "maximum" => 1}
       }
     }
@@ -133,8 +139,8 @@ defmodule Fount.Intelligence.Pipeline.InferenceBridge do
 
     Respond strictly with a JSON object containing:
     - "role": "speech" (speaking cue), "printed" (document/sign), "direction" (technical direction), "presence" (person physically present in action), "mentioned" (person referred to only), "non_person" (object, vehicle, organization, place, or action fragment), or "ambiguous" (insufficient evidence)
-    - "presence": true (if character is physically present in scene) or false (if off-screen, voice-over, telephone, absent)
-    - "delivery": "direct", "off_screen", "voice_over", or "filtered"
+    - "presence": true (if character is physically present in the immediate scene room/location, regardless of camera visibility) or false (if remote telephone/radio caller, voice-over narrator, or absent)
+    - "delivery": "direct", "off_screen", "voice_over", "filtered", or "unknown"
     - "confidence": number between 0.0 and 1.0
     """
   end

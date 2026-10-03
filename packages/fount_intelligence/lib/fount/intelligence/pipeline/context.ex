@@ -5,7 +5,7 @@ defmodule Fount.Intelligence.Pipeline.Context do
   Maintains immutable stage artifacts, service clients, and the atomic budget ledger.
   """
 
-  alias Fount.Intelligence.Pipeline.{Artifact, Budget, Definition}
+  alias Fount.Intelligence.Pipeline.{Artifact, Budget, Definition, ResourceLimits}
 
   defstruct [
     :run_id,
@@ -45,6 +45,16 @@ defmodule Fount.Intelligence.Pipeline.Context do
       budget: Budget.new(max_cost),
       opts: Map.get(attrs, :opts, [])
     }
+  end
+
+  @doc "Returns the configured ResourceLimits for this context."
+  @spec resource_limits(t()) :: ResourceLimits.t()
+  def resource_limits(%__MODULE__{} = context) do
+    Keyword.get(context.opts, :resource_limits) ||
+      get_in(context.definition, [Access.key(:resource_policy, %{}), :limits]) ||
+      ResourceLimits.new(
+        get_in(context.definition, [Access.key(:resource_policy, %{})]) || []
+      )
   end
 
   @doc "Returns the caller's selected screenplay, or parses source for standalone execution."

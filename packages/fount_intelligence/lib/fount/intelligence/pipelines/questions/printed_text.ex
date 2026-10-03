@@ -87,13 +87,41 @@ defmodule Fount.Intelligence.Pipelines.Questions.PrintedText do
     end
   end
 
+  @doc "Maps a category decision to canonical kind and detailed presentation metadata."
+  @spec category_to_presentation(String.t() | atom()) ::
+          {:ok, String.t(), map()} | {:excluded, atom()} | {:unresolved, atom()}
+  def category_to_presentation(category) do
+    case normalize_category(category) do
+      "printed_document" ->
+        {:ok, "document_text", %{category: :printed_document, presentation: :document}}
+
+      "screen_text" ->
+        {:ok, "document_text", %{category: :screen_text, presentation: :screen}}
+
+      "prop" ->
+        {:ok, "prop", %{category: :prop, presentation: :physical_prop}}
+
+      "organization" ->
+        {:ok, "organization", %{category: :organization, presentation: :collective_body}}
+
+      "action_description" ->
+        {:excluded, :action_description}
+
+      "ambiguous" ->
+        {:unresolved, :ambiguous_printed_category}
+
+      _ ->
+        {:unresolved, :unknown_category}
+    end
+  end
+
   defp normalize_category(c) when is_atom(c), do: Atom.to_string(c)
   defp normalize_category(c) when is_binary(c), do: String.downcase(String.trim(c))
   defp normalize_category(_), do: "ambiguous"
 
-  defp candidate_id(%{id: id}), do: to_string(id)
-  defp candidate_id(%{"id" => id}), do: to_string(id)
-  defp candidate_id(_), do: "unknown"
+  defp candidate_id(%{id: id}) when not is_nil(id) and id != "", do: to_string(id)
+  defp candidate_id(%{"id" => id}) when not is_nil(id) and id != "", do: to_string(id)
+  defp candidate_id(c), do: raise(ArgumentError, "Missing candidate ID: #{inspect(c)}")
 
   defp candidate_text(%{text: t}) when is_binary(t), do: t
   defp candidate_text(%{"text" => t}) when is_binary(t), do: t

@@ -575,6 +575,16 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
   defp occurrence_role(_candidate, _decisions, _override), do: :speaker
 
+  @doc "Resolves candidate presence from decisions, syntax extension, and human override."
+  def candidate_presence(cand_decisions, ext, override \\ nil) do
+    resolve_presence(cand_decisions, ext, override)
+  end
+
+  @doc "Resolves candidate delivery from decisions, syntax extension, human override, and presence."
+  def candidate_delivery(cand_decisions, ext, override \\ nil, presence \\ nil) do
+    resolve_delivery(cand_decisions, ext, override, presence)
+  end
+
   defp resolve_presence(cand_decisions, ext, override) do
     case extract_override_presence(override) do
       pres when is_boolean(pres) -> pres
@@ -594,18 +604,53 @@ defmodule Fount.Intelligence.Pipelines.Cast do
 
   defp extract_override_presence(_), do: nil
 
-  defp resolve_inferred_presence(cand_decisions, ext) do
+  defp resolve_inferred_presence(cand_decisions, _ext) do
+    presence_dec = Map.get(cand_decisions, "presence") || Map.get(cand_decisions, :presence)
     physical_dec = Map.get(cand_decisions, "physical") || Map.get(cand_decisions, :physical)
-    is_os_or_vo = String.contains?(ext, "O.S.") or String.contains?(ext, "V.O.")
 
+    case eval_presence_decision(presence_dec) do
+      {:ok, val} -> val
+      :fallback -> eval_physical_or_role_presence(physical_dec, cand_decisions)
+    end
+  end
+
+  defp eval_presence_decision(dec) do
+    cond do
+      affirmative_presence?(dec) -> {:ok, true}
+      negative_presence?(dec) -> {:ok, false}
+      unknown_presence?(dec) -> {:ok, nil}
+      true -> :fallback
+    end
+  end
+
+  defp eval_physical_or_role_presence(physical_dec, cand_decisions) do
     cond do
       affirmative_physical?(physical_dec) -> true
       match?(%{outcome: :confident_no}, physical_dec) -> false
-      is_os_or_vo -> false
       get_in(cand_decisions, ["role", :outcome]) == :act -> role_presence(cand_decisions)
       true -> nil
     end
   end
+
+  defp affirmative_presence?(%{outcome: outcome, answer: %{choice: c}})
+       when outcome in [:act, :confident_yes] and
+              c in [true, "true", :present, "present", :yes, "yes"],
+       do: true
+
+  defp affirmative_presence?(_), do: false
+
+  defp negative_presence?(%{outcome: outcome, answer: %{choice: c}})
+       when outcome in [:act, :confident_yes, :confident_no] and
+              c in [false, "false", :absent, "absent", :no, "no"],
+       do: true
+
+  defp negative_presence?(_), do: false
+
+  defp unknown_presence?(%{outcome: outcome, answer: %{choice: c}})
+       when outcome in [:act, :confident_yes] and c in [:unknown, "unknown"],
+       do: true
+
+  defp unknown_presence?(_), do: false
 
   defp role_presence(decisions) do
     case get_in(decisions, ["role", :answer, :choice]) do

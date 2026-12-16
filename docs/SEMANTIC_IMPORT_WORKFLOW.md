@@ -1,4 +1,4 @@
-> **Handoff checkpoint, 2026-10-03: NOT SEMANTICALLY CERTIFIED.** Implementation is stopped at the user's request. Package/workspace QC passes do not establish import accuracy. The saved-response private-script host run reaches `semantic_persist` but fails with `duplicate_identity_support`. Word-based final classifications and the fixed generic-role identity list remain significant design defects. Read `~/jb/docs/20261002/fount_pipeline_architecture/HANDOFF.md` and `HEURISTIC_DESIGN_AUDIT_AND_REMEDIATION_codex.md` before continuing. No new provider calls are needed to reproduce this persistence failure.
+> **Handoff checkpoint, 2026-10-03: NOT SEMANTICALLY CERTIFIED.** Implementation is stopped at the user's request. Package/workspace QC passes do not establish import accuracy. The saved-response private-script host run reaches `semantic_persist` but fails with `duplicate_identity_support`. Word-based final classifications and the fixed generic-role identity list remain significant design defects. Read `../brainstorms/nshkrdotcom/docs/20261002/fount_pipeline_architecture/HANDOFF.md` and `HEURISTIC_DESIGN_AUDIT_AND_REMEDIATION_codex.md` before continuing. No new provider calls are needed to reproduce this persistence failure.
 
 # Semantic import workflow
 
@@ -79,7 +79,7 @@ As of 2026-10-03, the user authorizes real System One/JEV and Inference calls fo
 
 Live calls are authorized, bounded and retained as evidence. The first real private-script host run returned partial and exposed false-person role choices, missing surrounding prose context, an all-or-nothing escalation reservation and skipped identity checks. It does not certify semantic quality. Repairs add an explicit non-person role, preserve uncertainty through assembly, and batch targeted completions with exact ID validation. The host `:semantic_assessment` configuration exposes `inference_batch_size` (default 8, maximum 32); fixtures use their explicit single-item contract. Presence uncertainty remains visible and does not by itself trigger repeated character classification. Prose delivery is not applicable. An audited failed dispatch halts further work; unknown acknowledgements require reconciliation, never automatic replay.
 
-Measured live findings and private evidence paths are documented in `~/jb/docs/20261002/fount_pipeline_architecture/PHASE_11_LIVE_RUNTIME_FINDINGS_codex.md`. Final semantic certification and push remain pending.
+Measured live findings and private evidence paths are documented in `../brainstorms/nshkrdotcom/docs/20261002/fount_pipeline_architecture/PHASE_11_LIVE_RUNTIME_FINDINGS_codex.md`. Final semantic certification and push remain pending.
 
 ## Remaining heuristic defects
 

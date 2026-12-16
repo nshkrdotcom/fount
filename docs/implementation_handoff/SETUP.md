@@ -10,7 +10,7 @@ For final runtime evidence use `scripts/final_acceptance.sh --runtime`; browser-
 
 ## Repositories
 
-The receiving filesystem paths are exactly:
+These examples assume sibling checkouts and start at the Fount repository root:
 
 ```text
 ../fount
@@ -34,7 +34,7 @@ git diff -- packages/fount packages/fount_probe packages/fount_workshop docs/imp
 
 DELIVERY="$HOME/Downloads/fount-continuation"
 python3 "$DELIVERY/apply_overlay.py" \
-  --root "$HOME/p/g/n/fount" \
+  --root "$(git rev-parse --show-toplevel)" \
   --archive "$DELIVERY/fount-overlay.zip" \
   --manifest "$DELIVERY/fount-overlay.manifest.json" \
   --dry-run

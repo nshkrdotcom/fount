@@ -20,9 +20,9 @@ All nine documents in the source directory were read: `0001_ideas.md`, `0002_ide
 
 | Repository | Commit reviewed | Actual Mix roots |
 | --- | --- | --- |
-| `~/p/g/n/fount` | `c8ed5ab86fd01c70add68f284d7c809f6333e5c9` | `packages/fount`, `packages/fount_workshop` |
-| `~/p/g/n/system_one_sdk` | `e757598a89e549274b979f0e77c6a4b2b6667752` | Use `packages/system_one_sdk`; its current source also has a sibling contracts dependency. |
-| `~/p/g/n/inference` | `a1f91ee33d082fc726b0dfdc3ccf619fca9121b9` | `apps/inference`; repository root is not the package consumed by Fount. |
+| `../fount` | `c8ed5ab86fd01c70add68f284d7c809f6333e5c9` | `packages/fount`, `packages/fount_workshop` |
+| `../system_one_sdk` | `e757598a89e549274b979f0e77c6a4b2b6667752` | Use `packages/system_one_sdk`; its current source also has a sibling contracts dependency. |
+| `../inference` | `a1f91ee33d082fc726b0dfdc3ccf619fca9121b9` | `apps/inference`; repository root is not the package consumed by Fount. |
 
 Read relevant source, package manifests, guides, tests and examples. These paths below are relative to their repository and can be found by their file entries inside the three XMLs. They are evidence, not absolute line-number dependencies.
 

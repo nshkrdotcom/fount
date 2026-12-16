@@ -4,7 +4,7 @@ Status: implementation specification, 2026-09-24. This directory is the complete
 
 Build a creative screenplay writing and revision environment backed by PostgreSQL across `packages/fount`, `packages/fount_probe`, and `packages/fount_workshop`. The deliverable from the implementation agent is a **Fount zip overlay containing every new and modified file**, plus an explicit deletion manifest and a follow-on handoff docset. This directory specifies that work; it does not claim the implementation exists.
 
-Give the implementation agent this entire directory, [IMPLEMENTATION_PROMPT.md](IMPLEMENTATION_PROMPT.md), and three Repomix files named **`fount.xml`, `system_one_sdk.xml`, and `inference.xml`**. The prompt also specifies the eventual local workspace: **`~/p/g/n/fount`, `~/p/g/n/system_one_sdk`, and `~/p/g/n/inference`**.
+Give the implementation agent this entire directory, [IMPLEMENTATION_PROMPT.md](IMPLEMENTATION_PROMPT.md), and three Repomix files named **`fount.xml`, `system_one_sdk.xml`, and `inference.xml`**. The prompt also specifies the eventual local workspace: **`../fount`, `../system_one_sdk`, and `../inference`**.
 
 ## Reading order
 

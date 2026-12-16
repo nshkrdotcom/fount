@@ -5,7 +5,7 @@ All commands below are **instructions for the local agent**, not recorded succes
 ## Import, inspect and export
 
 ```bash
-cd ~/p/g/n/fount/packages/fount
+cd ../fount/packages/fount
 mix fount.import priv/fixtures/last_light.fountain --key last-light-review --format fountain
 mix fount.inspect --key last-light-review --json
 mix fount.history --key last-light-review --json
@@ -21,7 +21,7 @@ Use the returned real UUIDs; do not substitute display scene numbers as identiti
 This command writes only a request artifact using the stored accepted head. It does not call a provider or accept an edit.
 
 ```bash
-cd ~/p/g/n/fount/packages/fount_workshop
+cd ../fount/packages/fount_workshop
 mix run -e '
   {:ok, repo} = Fount.CLI.Support.connect()
   {:ok, model} = Fount.Persistence.load(repo, "last-light-review")
@@ -79,7 +79,7 @@ A stale accepted head requires explicit rebase and fresh review. A repeat of the
 ## Probe commands
 
 ```bash
-cd ~/p/g/n/fount/packages/fount_probe
+cd ../fount/packages/fount_probe
 mix fount.search --key last-light-review --query 'brass key' --history --output /tmp/fount-review/search
 mix fount.probe --key last-light-review --request /tmp/fount-probe-requests.json --output /tmp/fount-review/probe
 ```

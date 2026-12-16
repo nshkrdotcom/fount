@@ -57,8 +57,8 @@ The authored `scripts/verify_handoff.sh --offline` collects these commands and r
 With the explicitly configured fresh `FOUNT_DATABASE_URL`, migrate as in SETUP and then:
 
 ```bash
-(cd ~/p/g/n/fount/packages/fount && MIX_ENV=test mix test integration)
-(cd ~/p/g/n/fount/packages/fount_workshop && MIX_ENV=test mix test integration)
+(cd ../fount/packages/fount && MIX_ENV=test mix test integration)
+(cd ../fount/packages/fount_workshop && MIX_ENV=test mix test integration)
 ```
 
 Install/confirm the PDF prerequisites before Workshop integration. These integrations may deliberately inject offline completion responses while exercising actual PostgreSQL/PDF; they are not live Codex proof. Add the missing acceptance tests identified in FEATURES and KNOWN_GAPS, especially the full W03/W04/W05 and selective acceptance cases.

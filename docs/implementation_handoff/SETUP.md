@@ -13,9 +13,9 @@ For final runtime evidence use `scripts/final_acceptance.sh --runtime`; browser-
 The receiving filesystem paths are exactly:
 
 ```text
-~/p/g/n/fount
-~/p/g/n/system_one_sdk
-~/p/g/n/inference
+../fount
+../system_one_sdk
+../inference
 ```
 
 Work in Fount only. System One is the sibling source dependency at `../../../system_one_sdk/packages/system_one_sdk` relative to the Probe package. Inference and Agent Session Manager remain ordinary **Hex** dependencies (`~> 0.4.0` and `~> 0.16.0` in this source). The supplied earlier run resolved Inference 0.4.1 and Agent Session Manager 0.16.0; no new resolution occurred here. The reference Inference checkout is for inspecting the supplied APIs, not a replacement local-path dependency. No lockfiles were supplied as reconstructible Fount files and none were fabricated.
@@ -27,7 +27,7 @@ Use the local Elixir 1.20/OTP29 environment previously used by the project, then
 Keep the delivered ZIP, external manifest and installer together in a chosen directory. The following uses `~/Downloads/fount-continuation` as an explicit example destination. It does not reset Git or touch a database.
 
 ```bash
-cd ~/p/g/n/fount
+cd ../fount
 git status --short
 git diff --stat
 git diff -- packages/fount packages/fount_probe packages/fount_workshop docs/implementation_handoff
@@ -49,7 +49,7 @@ The manifest is archive metadata under `handoff/fount-overlay.manifest.json` and
 ## Offline package setup and checks
 
 ```bash
-cd ~/p/g/n/fount
+cd ../fount
 bash scripts/verify_handoff.sh --offline
 ```
 
@@ -61,7 +61,7 @@ Choose a new database yourself. Never point initial validation at an existing wr
 
 ```bash
 # Set FOUNT_DATABASE_URL to the explicitly selected fresh database first.
-cd ~/p/g/n/fount/packages/fount
+cd ../fount/packages/fount
 MIX_ENV=test mix run -e '
   url = System.fetch_env!("FOUNT_DATABASE_URL")
   case Fount.Repo.__adapter__().storage_up(url: url) do

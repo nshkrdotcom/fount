@@ -2,7 +2,7 @@
 
 Updated 2026-10-03. **Remediation Phase 5 is complete.** Cast and Identity review repairs are committed locally at `3f30970`, following initial implementation `e64ca05`. Phases 6–8 remain open. This is the current semantic-import continuation record; older Run Phase 06 and stability documents describe earlier work.
 
-The full architecture/checklist, original critique and focused follow-up are in `/home/home/jb/docs/20261002/fount_pipeline_architecture/`. Start with `PHASE_05_IMPLEMENTATION_STATUS.md`, `PHASE_05_FIX_VERIFICATION.md`, `GENUINE_SEMANTIC_PIPELINE_REMEDIATION_PLAN.md` and `NEXT_STEPS_IMPLEMENTATION_CHECKLIST.md`. The focused Codex follow-up found no remaining Phase 5 blockers and confirmed all six initial findings closed.
+The full architecture/checklist, original critique and focused follow-up are in `../brainstorms/nshkrdotcom/docs/20261002/fount_pipeline_architecture/`. Start with `PHASE_05_IMPLEMENTATION_STATUS.md`, `PHASE_05_FIX_VERIFICATION.md`, `GENUINE_SEMANTIC_PIPELINE_REMEDIATION_PLAN.md` and `NEXT_STEPS_IMPLEMENTATION_CHECKLIST.md`. The focused Codex follow-up found no remaining Phase 5 blockers and confirmed all six initial findings closed.
 
 ## Implemented behavior
 
@@ -64,4 +64,4 @@ Resume remediation Phase 6 with independent source-judged multi-scene evaluation
 
 Phase 7 must verify the durable full private-script import through Run, PostgreSQL, UI and human review. Phase 8 must run final static/Python/browser/renderer/export checks and independent certification. Each phase follows QC → local commit → critique → justified fixes → QC → repair commit. Explicit authorization is required before any remote push.
 
-Preserve retained assessments, provider ledgers, owned databases and private evidence at `/home/home/fount-pipeline-completion-evidence/`. Never blindly replay unknown dispatches or commit private screenplay/request data. Historical database ports 55432 (task-owned) and 5433 (developer) and old server PIDs must be checked before use. This continuation made no runtime-readiness claim for the development server.
+Preserve retained assessments, provider ledgers, owned databases and private evidence at `~/fount-pipeline-completion-evidence/`. Never blindly replay unknown dispatches or commit private screenplay/request data. Historical database ports 55432 (task-owned) and 5433 (developer) and old server PIDs must be checked before use. This continuation made no runtime-readiness claim for the development server.

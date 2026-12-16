@@ -1,6 +1,6 @@
 # Model integration: Jev and Inference completions
 
-Fount calls **Inference** for all generative completions. The Codex adapter's runtime dependency is `agent_session_manager`; Fount does not call its session API. The local runtime checkout is `~/p/g/n/agent_session_manager`. It was inspected only to verify installation requirements, including its Elixir `~> 1.19` requirement. It is not a fourth implementation target or a required fourth Repomix input.
+Fount calls **Inference** for all generative completions. The Codex adapter's runtime dependency is `agent_session_manager`; Fount does not call its session API. The local runtime checkout is `../agent_session_manager`. It was inspected only to verify installation requirements, including its Elixir `~> 1.19` requirement. It is not a fourth implementation target or a required fourth Repomix input.
 
 ## Dependencies and runtime setup
 

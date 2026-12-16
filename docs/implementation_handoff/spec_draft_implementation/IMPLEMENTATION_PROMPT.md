@@ -49,9 +49,9 @@ Produce **`fount-overlay.zip`**, containing the full contents of every new and m
 
 Also produce a **follow-on handoff docset** under `docs/implementation_handoff/` inside the overlay and as an extracted delivery. It must include a `CONTINUE_PROMPT.md` telling the next agent that the repositories are located at:
 
-- `~/p/g/n/fount`
-- `~/p/g/n/system_one_sdk`
-- `~/p/g/n/inference`
+- `../fount`
+- `../system_one_sdk`
+- `../inference`
 
 The prompt instructs that agent to inspect local changes, apply the full-file overlay and deletions to Fount, preserve unrelated work, set up the fresh PostgreSQL schema without deleting an existing database, run offline tests in all three packages, execute configured real example modes and inspect their outputs. Include feature mapping, setup, operations, actual verification, changed APIs/schema, remaining limitations and upstream wishlist as required in 14.
 

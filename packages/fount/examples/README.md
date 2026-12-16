@@ -6,7 +6,7 @@ This directory contains executable scripts demonstrating Fount's core screenplay
 
 ## Overview
 
-The primary example runner is [`live.exs`](file:///home/home/p/g/n/fount/packages/fount/examples/live.exs), which operates against the canonical test screenplay fixture `last_light.fountain`. It showcases three foundational capabilities:
+The primary example runner is [`live.exs`](live.exs), which operates against the canonical test screenplay fixture `last_light.fountain`. It showcases three foundational capabilities:
 
 1. **Lossless Roundtrip (`roundtrip`)**: Parses Fountain text into an exact Concrete Syntax Tree (CST) and Screenplay IR, verifying that untouched files round-trip byte-for-byte while simultaneously exporting to Final Draft (FDX) and Canonical JSON.
 2. **Interchange Fidelity Audit (`interchange`)**: Exercises the multi-format interchange matrix across Fountain, FDX, and JSON, asserting semantic identity and reporting any syntax-level translation diagnostics.

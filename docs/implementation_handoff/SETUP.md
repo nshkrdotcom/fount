@@ -82,7 +82,7 @@ Workshop pins Afterwriting `1.17.3` in `package.json`. From `packages/fount_work
 
 ## Codex and Jev
 
-Use valid local Codex/Agent Session Manager authentication and set `FOUNT_CODEX_MODEL` to the approved installed Codex model. Set `SYSTEM_ONE_API_KEY` for Jev. The source uses the supplied public Inference ASM completion boundary and System One SDK; it does not silently switch providers. The user-specific `/home/home/scripts/with_bash_secrets` wrapper may be used only if it exists. Never print its environment or embed credentials in logs, source, the ZIP or reports.
+Use valid local Codex/Agent Session Manager authentication and set `FOUNT_CODEX_MODEL` to the approved installed Codex model. Set `SYSTEM_ONE_API_KEY` for Jev. The source uses the supplied public Inference ASM completion boundary and System One SDK; it does not silently switch providers. Never print the environment or embed credentials in logs, source, the ZIP or reports.
 
 Library clients may use explicit endpoint/key configuration supported by the supplied SDK. The simple launcher currently uses its normal default endpoint; custom endpoint selection should use caller-supplied clients instead of changing provider internals.
 

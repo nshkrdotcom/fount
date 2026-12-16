@@ -6,7 +6,7 @@ This directory contains executable scripts demonstrating Fount Workshop's scoped
 
 ## Overview
 
-The primary example runner is [`live.exs`](file:///home/home/p/g/n/fount/packages/fount_workshop/examples/live.exs), which operates against canonical screenplay models and PostgreSQL revision stores. It demonstrates how writers and AI agents collaborate without risking script corruption:
+The primary example runner is [`live.exs`](live.exs), which operates against canonical screenplay models and PostgreSQL revision stores. It demonstrates how writers and AI agents collaborate without risking script corruption:
 
 1. **Historical Beat Recovery (`recover`)**: Simulates cutting an action line, discovering it was needed, and using `FountWorkshop.Recover` to surgically restore the exact historical beat into the current draft without rolling back intermediate scenes.
 2. **Competing Creative Alternatives (`alternatives`)**: Generates 3 distinct dramaturgical approaches for a scene, previewing full Myers diffs and structural changes in memory before the writer decides which (if any) to accept.
